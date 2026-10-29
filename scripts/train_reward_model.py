@@ -37,6 +37,8 @@ def parse_args():
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--save-steps", type=int, default=500)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--no-fp16", action="store_true",
+                   help="train in fp32 on GPUs without bf16 (DeBERTa-v3 can stall in fp16)")
     return p.parse_args()
 
 
@@ -99,7 +101,7 @@ def main():
         load_best_model_at_end=True,
         metric_for_best_model="f1_negative",
         bf16=bf16,
-        fp16=torch.cuda.is_available() and not bf16,  # T4 has no bf16
+        fp16=torch.cuda.is_available() and not bf16 and not args.no_fp16,  # T4 has no bf16
         logging_steps=50,
         report_to="none",
         seed=args.seed,
