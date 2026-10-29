@@ -27,7 +27,8 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--value", required=True, choices=VALUES)
     p.add_argument("--variant", default="A", choices=["A", "B"])
-    p.add_argument("--model", default="microsoft/deberta-v3-base")
+    # deberta-v3-base collapsed to the majority class here in both fp16 and fp32; roberta-base trains cleanly.
+    p.add_argument("--model", default="roberta-base")
     p.add_argument("--out-root", default="reward_models")
     p.add_argument("--data-dir", default="data/raw")
     p.add_argument("--max-train", type=int, default=None, help="subsample the train split")
