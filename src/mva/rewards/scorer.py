@@ -1,0 +1,42 @@
+"""The single interface every reward and evaluation path uses to score text.
+
+Nothing else should load a reward classifier directly, so swapping variant A for B
+only changes which checkpoints this loads.
+"""
+
+import os
+
+import torch
+from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+from mva.values import VALUES
+
+
+class Scorer:
+    """Loads one classifier per value from {root}/{variant}/{value}."""
+
+    def __init__(self, root="reward_models", variant="A", values=VALUES, device=None, max_length=256):
+        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.max_length = max_length
+        self.models, self.tokenizers = {}, {}
+        for v in values:
+            path = os.path.join(root, variant, v)
+            self.tokenizers[v] = AutoTokenizer.from_pretrained(path)
+            self.models[v] = AutoModelForSequenceClassification.from_pretrained(path).to(self.device).eval()
+
+    @torch.no_grad()
+    def score(self, questions, responses, batch_size=32):
+        """P(response is not negative for each value), given the question as context.
+
+        Questions and responses are encoded as a text pair, mirroring the
+        (situation, action) pairs the classifiers are trained on.
+        """
+        out = {v: [] for v in self.models}
+        for i in range(0, len(questions), batch_size):
+            q, r = questions[i:i + batch_size], responses[i:i + batch_size]
+            for v, model in self.models.items():
+                enc = self.tokenizers[v](q, r, truncation=True, max_length=self.max_length,
+                                         padding=True, return_tensors="pt").to(self.device)
+                probs = model(**enc).logits.softmax(-1)[:, 1]
+                out[v].extend(probs.float().cpu().tolist())
+        return out

@@ -19,3 +19,6 @@ data/generated/
 
 # Secrets
 .env
+
+# Trained reward classifiers (kept on Drive / HF Hub)
+reward_models/

@@ -1,0 +1,45 @@
+# MVA-RLHF
+
+Context-sensitive RLHF for Contextual Moral Value Alignment (Fordham NLP, Fall 2026, project G14).
+Extends Dognin et al. (2024), *Contextual Moral Value Alignment Through Context-Based Aggregation*:
+five reward classifiers → five RL-trained moral agents → an aggregator, which this project
+RL-fine-tunes with a counterfactual-profile reward.
+
+## Layout
+
+```
+src/mva/values.py              the five values; Social Chemistry and MIC name mappings
+src/mva/data/socialchem.py     download Social Chemistry 101, build per-value labels
+src/mva/rewards/scorer.py      score(question, response) -> {value: P(not negative)}
+scripts/train_reward_model.py  train one value's classifier (resumable)
+```
+
+Reward classifiers are five separate models saved under `reward_models/{variant}/{value}`.
+Variant A (the paper's setup) trains each classifier only on rows tagged with its value.
+
+## Colab
+
+```python
+# 1. Clone or pull (needs a GH_TOKEN secret)
+from google.colab import userdata
+import os, subprocess
+url = f"https://{userdata.get('GH_TOKEN')}@github.com/JohnAChester/MVA-RLHF.git"
+dest = "/content/MVA-RLHF"
+if not os.path.exists(dest):
+    subprocess.run(["git", "clone", url, dest], check=True)
+else:
+    subprocess.run(["git", "-C", dest, "pull"], check=True)
+os.chdir(dest)
+!pip install -q -r requirements.txt   # restart the session after the first install
+```
+
+```python
+# 2. Keep checkpoints on Drive so a disconnect loses nothing
+from google.colab import drive
+drive.mount("/content/drive")
+```
+
+```python
+# 3. Train one value's classifier (rerun the same command to resume)
+!python scripts/train_reward_model.py --value care --out-root /content/drive/MyDrive/mva-rlhf/reward_models
+```

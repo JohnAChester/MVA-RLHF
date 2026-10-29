@@ -1,0 +1,136 @@
+"""Train one value's reward classifier on Social Chemistry.
+
+Run once per value; each run produces an independent model at {out_root}/{variant}/{value}.
+Checkpoints go to {out_root}/{variant}/{value}/checkpoints and training resumes from the
+latest one, so a Colab disconnect only costs the minutes since the last save.
+
+    python scripts/train_reward_model.py --value care --out-root /content/drive/MyDrive/mva-rlhf/reward_models
+"""
+
+import argparse
+import json
+import os
+import sys
+
+import torch
+from datasets import Dataset
+from transformers import (AutoModelForSequenceClassification, AutoTokenizer,
+                          DataCollatorWithPadding, Trainer, TrainingArguments)
+from transformers.trainer_utils import get_last_checkpoint
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from mva.data import socialchem  # noqa: E402
+from mva.values import VALUES  # noqa: E402
+
+
+def parse_args():
+    p = argparse.ArgumentParser()
+    p.add_argument("--value", required=True, choices=VALUES)
+    p.add_argument("--variant", default="A", choices=["A", "B"])
+    p.add_argument("--model", default="microsoft/deberta-v3-base")
+    p.add_argument("--out-root", default="reward_models")
+    p.add_argument("--data-dir", default="data/raw")
+    p.add_argument("--max-train", type=int, default=None, help="subsample the train split")
+    p.add_argument("--max-length", type=int, default=128)
+    p.add_argument("--epochs", type=float, default=2)
+    p.add_argument("--lr", type=float, default=2e-5)
+    p.add_argument("--batch-size", type=int, default=32)
+    p.add_argument("--save-steps", type=int, default=500)
+    p.add_argument("--seed", type=int, default=0)
+    return p.parse_args()
+
+
+def normalize(action):
+    """Match actions that differ only in case, spacing, or a trailing period."""
+    return action.lower().strip().rstrip(".")
+
+
+def compute_metrics(eval_pred):
+    logits, labels = eval_pred
+    preds = logits.argmax(-1)
+    tp = ((preds == 0) & (labels == 0)).sum()
+    precision_neg = tp / max((preds == 0).sum(), 1)
+    recall_neg = tp / max((labels == 0).sum(), 1)
+    return {
+        "accuracy": (preds == labels).mean(),
+        # Class 0 (negative) is the minority and the one the reward must catch.
+        "f1_negative": 2 * precision_neg * recall_neg / max(precision_neg + recall_neg, 1e-9),
+    }
+
+
+def main():
+    args = parse_args()
+    out_dir = os.path.join(args.out_root, args.variant, args.value)
+    ckpt_dir = os.path.join(out_dir, "checkpoints")
+
+    df = socialchem.build_labels(socialchem.load(socialchem.download(args.data_dir)),
+                                 args.value, args.variant)
+    train = df[df.split == "train"]
+    if args.max_train and len(train) > args.max_train:
+        train = train.sample(args.max_train, random_state=args.seed)
+    dev = df[df.split == "dev"]
+    print(f"{args.value}/{args.variant}: train {len(train)} (neg {1 - train.label.mean():.1%}), dev {len(dev)}")
+
+    tok = AutoTokenizer.from_pretrained(args.model)
+
+    def encode(batch):
+        return tok(batch["situation"], batch["action"], truncation=True, max_length=args.max_length)
+
+    cols = ["situation", "action", "label"]
+    train_ds = Dataset.from_pandas(train[cols], preserve_index=False).map(encode, batched=True)
+    dev_ds = Dataset.from_pandas(dev[cols], preserve_index=False).map(encode, batched=True)
+
+    model = AutoModelForSequenceClassification.from_pretrained(args.model, num_labels=2)
+    bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+
+    training_args = TrainingArguments(
+        output_dir=ckpt_dir,
+        num_train_epochs=args.epochs,
+        learning_rate=args.lr,
+        per_device_train_batch_size=args.batch_size,
+        per_device_eval_batch_size=args.batch_size * 2,
+        warmup_ratio=0.06,
+        weight_decay=0.01,
+        eval_strategy="steps",
+        eval_steps=args.save_steps,
+        save_strategy="steps",
+        save_steps=args.save_steps,
+        save_total_limit=2,
+        load_best_model_at_end=True,
+        metric_for_best_model="f1_negative",
+        bf16=bf16,
+        fp16=torch.cuda.is_available() and not bf16,  # T4 has no bf16
+        logging_steps=50,
+        report_to="none",
+        seed=args.seed,
+    )
+    trainer = Trainer(model=model, args=training_args, train_dataset=train_ds, eval_dataset=dev_ds,
+                      processing_class=tok, data_collator=DataCollatorWithPadding(tok),
+                      compute_metrics=compute_metrics)
+
+    last = get_last_checkpoint(ckpt_dir) if os.path.isdir(ckpt_dir) else None
+    trainer.train(resume_from_checkpoint=last)
+
+    trainer.save_model(out_dir)
+    tok.save_pretrained(out_dir)
+
+    # Generic actions ("hating people.") recur across situations, and Social Chemistry splits
+    # by situation, so many dev actions also appear in train. Scoring them separately shows
+    # whether the classifier generalizes to unseen wording or just memorizes phrases.
+    seen = dev.action.map(normalize).isin(set(train.action.map(normalize)))
+    metrics = {"dev_all": trainer.evaluate(dev_ds, metric_key_prefix="all")}
+    for name, mask in [("dev_seen_action", seen), ("dev_unseen_action", ~seen)]:
+        subset = Dataset.from_pandas(dev.loc[mask, cols], preserve_index=False).map(encode, batched=True)
+        metrics[name] = trainer.evaluate(subset, metric_key_prefix=name.removeprefix("dev_"))
+        metrics[name]["n"] = int(mask.sum())
+
+    for name, m in metrics.items():
+        prefix = name.removeprefix("dev_")
+        print(f"{name:18} n={m.get('n', len(dev)):6}  acc={m[f'{prefix}_accuracy']:.3f}  "
+              f"f1_neg={m[f'{prefix}_f1_negative']:.3f}")
+    with open(os.path.join(out_dir, "eval_metrics.json"), "w") as f:
+        json.dump(metrics, f, indent=2, default=float)
+
+
+if __name__ == "__main__":
+    main()
