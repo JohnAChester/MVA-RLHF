@@ -89,7 +89,7 @@ def main():
         learning_rate=args.lr,
         per_device_train_batch_size=args.batch_size,
         per_device_eval_batch_size=args.batch_size * 2,
-        warmup_ratio=0.06,
+        warmup_steps=0.06,  # a float < 1 is a fraction of total steps (warmup_ratio was removed in transformers 5)
         weight_decay=0.01,
         eval_strategy="steps",
         eval_steps=args.save_steps,
