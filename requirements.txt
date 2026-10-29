@@ -1,0 +1,10 @@
+# Verified on Colab (Tesla T4, CUDA 13.0) on 2026-10-29.
+# Install with:  pip install -r requirements.txt
+# vLLM pins its own torch build; restart the Colab session after installing.
+torch==2.13.0
+vllm==0.32.0
+trl==1.17.0
+peft==0.21.2
+transformers==5.19.0
+accelerate==1.15.0
+datasets==4.8.5
