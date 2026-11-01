@@ -12,6 +12,7 @@ src/mva/values.py              the five values; Social Chemistry and MIC name ma
 src/mva/data/socialchem.py     download Social Chemistry 101, build per-value labels
 src/mva/rewards/scorer.py      score(question, response) -> {value: P(not negative)}
 scripts/train_reward_model.py  train one value's classifier (resumable)
+scripts/validate_reward_models.py  held-out accuracy + MIC checks for all five classifiers
 ```
 
 Reward classifiers are five separate models saved under `reward_models/{variant}/{value}`.

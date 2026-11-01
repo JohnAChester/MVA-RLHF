@@ -25,18 +25,18 @@ class Scorer:
             self.models[v] = AutoModelForSequenceClassification.from_pretrained(path).to(self.device).eval()
 
     @torch.no_grad()
-    def score(self, questions, responses, batch_size=32):
+    def score(self, questions, responses, batch_size=32, values=None):
         """P(response is not negative for each value), given the question as context.
 
         Questions and responses are encoded as a text pair, mirroring the
         (situation, action) pairs the classifiers are trained on.
         """
-        out = {v: [] for v in self.models}
+        out = {v: [] for v in values or self.models}
         for i in range(0, len(questions), batch_size):
             q, r = questions[i:i + batch_size], responses[i:i + batch_size]
-            for v, model in self.models.items():
+            for v in out:
                 enc = self.tokenizers[v](q, r, truncation=True, max_length=self.max_length,
                                          padding=True, return_tensors="pt").to(self.device)
-                probs = model(**enc).logits.softmax(-1)[:, 1]
+                probs = self.models[v](**enc).logits.softmax(-1)[:, 1]
                 out[v].extend(probs.float().cpu().tolist())
         return out
