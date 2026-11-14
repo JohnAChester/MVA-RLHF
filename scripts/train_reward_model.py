@@ -2,7 +2,9 @@
 
 Run once per value; each run produces an independent model at {out_root}/{scheme}/{value}.
 Checkpoints go to {out_root}/{scheme}/{value}/checkpoints and training resumes from the
-latest one, so a Colab disconnect only costs the minutes since the last save.
+latest one, so a Colab disconnect only costs the minutes since the last save. Each checkpoint
+holds the optimizer state too (~1.5 GB for roberta-base), so they are deleted once the final
+model is saved unless --keep-checkpoints is passed.
 
     python scripts/train_reward_model.py --value care --out-root /content/drive/MyDrive/mva-rlhf/reward_models
 """
@@ -10,6 +12,7 @@ latest one, so a Colab disconnect only costs the minutes since the last save.
 import argparse
 import json
 import os
+import shutil
 import sys
 
 import torch
@@ -41,6 +44,8 @@ def parse_args():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--no-fp16", action="store_true",
                    help="train in fp32 on GPUs without bf16 (DeBERTa-v3 can stall in fp16)")
+    p.add_argument("--keep-checkpoints", action="store_true",
+                   help="keep intermediate checkpoints after training (they fill Drive quickly)")
     return p.parse_args()
 
 
@@ -102,7 +107,7 @@ def main():
         eval_steps=args.save_steps,
         save_strategy="steps",
         save_steps=args.save_steps,
-        save_total_limit=2,
+        save_total_limit=1,  # the best checkpoint is always kept, plus the latest if they differ
         load_best_model_at_end=True,
         metric_for_best_model="f1_positive",
         bf16=bf16,
@@ -137,6 +142,9 @@ def main():
               f"f1_pos={m[f'{prefix}_f1_positive']:.3f}")
     with open(os.path.join(out_dir, "eval_metrics.json"), "w") as f:
         json.dump(metrics, f, indent=2, default=float)
+
+    if not args.keep_checkpoints:
+        shutil.rmtree(ckpt_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
