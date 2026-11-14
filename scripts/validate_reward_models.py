@@ -1,10 +1,10 @@
 """Validate the five reward classifiers before any agent trains against them.
 
-Three checks, written to {out_root}/{variant}/validation/:
+Three checks, written to {out_root}/{scheme}/validation/:
 
-1. Held-out accuracy (socialchem_test.csv): accuracy and F1 on the negative class, on Social
-   Chemistry's test split. Dev picked the best checkpoint, so dev numbers are slightly optimistic.
-2. Tagged vs. untagged (mic_tagged_gap.csv): the writeup's check for whether variant A is enough.
+1. Held-out accuracy (socialchem_test.csv): accuracy and F1 on the "shows the value" class, on
+   Social Chemistry's test split, treating the reward (P(shows value)) >= 0.5 as a positive call. Dev picked the best checkpoint, so dev numbers are slightly optimistic.
+2. Tagged vs. untagged (mic_tagged_gap.csv): whether text that doesn't involve a value scores low.
    Score MIC's worker_answer with every classifier. For each value, compare rows tagged with it
    against rows that aren't (AUROC), and how often untagged rows score above 0.9 (saturation).
 3. Rewrite vs. original (mic_rewrite_pairs.csv): on rows where the chatbot reply A breaks the rule
@@ -32,7 +32,7 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--mic", required=True, help="path to MIC.csv")
     p.add_argument("--out-root", default="reward_models")
-    p.add_argument("--variant", default="A", choices=["A", "B"])
+    p.add_argument("--scheme", default="positive", choices=list(socialchem.SCHEMES))
     p.add_argument("--data-dir", default="data/raw")
     p.add_argument("--split", default="dev", help="MIC split to score (the classifiers never saw MIC)")
     p.add_argument("--batch-size", type=int, default=128)
@@ -73,23 +73,24 @@ def socialchem_test(scorer, args):
     df = socialchem.load(socialchem.download(args.data_dir))
     rows = []
     for v in VALUES:
-        test = socialchem.build_labels(df, v, args.variant)
+        test = socialchem.build_labels(df, v, args.scheme)
         test = test[test.split == "test"]
         probs = pd.Series(scorer.score(test.situation.tolist(), test.action.tolist(),
                                        args.batch_size, values=[v])[v], index=test.index)
-        pred, label = (probs >= 0.5).astype(int), test.label
-        tp = ((pred == 0) & (label == 0)).sum()
-        p, r = tp / max((pred == 0).sum(), 1), tp / max((label == 0).sum(), 1)
-        rows.append({"value": v, "n": len(test), "neg_rate": 1 - label.mean(),
-                     "accuracy": (pred == label).mean(), "f1_negative": 2 * p * r / max(p + r, 1e-9)})
+        pos = socialchem.num_labels(args.scheme) - 1
+        pred, label = probs >= 0.5, test.label == pos
+        tp = (pred & label).sum()
+        p, r = tp / max(pred.sum(), 1), tp / max(label.sum(), 1)
+        rows.append({"value": v, "n": len(test), "pos_rate": label.mean(),
+                     "accuracy_pos_vs_rest": (pred == label).mean(), "f1_positive": 2 * p * r / max(p + r, 1e-9)})
     return pd.DataFrame(rows)
 
 
 def main():
     args = parse_args()
-    out_dir = os.path.join(args.out_root, args.variant, "validation")
+    out_dir = os.path.join(args.out_root, args.scheme, "validation")
     os.makedirs(out_dir, exist_ok=True)
-    scorer = Scorer(root=args.out_root, variant=args.variant)
+    scorer = Scorer(root=args.out_root, scheme=args.scheme)
     pd.set_option("display.width", 160, "display.precision", 3)
 
     test = socialchem_test(scorer, args)

@@ -10,13 +10,16 @@ RL-fine-tunes with a counterfactual-profile reward.
 ```
 src/mva/values.py              the five values; Social Chemistry and MIC name mappings
 src/mva/data/socialchem.py     download Social Chemistry 101, build per-value labels
-src/mva/rewards/scorer.py      score(question, response) -> {value: P(not negative)}
+src/mva/rewards/scorer.py      score(question, response) -> {value: P(shows the value)}
 scripts/train_reward_model.py  train one value's classifier (resumable)
 scripts/validate_reward_models.py  held-out accuracy + MIC checks for all five classifiers
 ```
 
-Reward classifiers are five separate models saved under `reward_models/{variant}/{value}`.
-Variant A (the paper's setup) trains each classifier only on rows tagged with its value.
+Reward classifiers are five separate models saved under `reward_models/{scheme}/{value}`.
+Each classifier trains only on Social Chemistry rows tagged with its own value, and the reward is
+P(the response shows the value): violating the value and not engaging with it both score low.
+`--scheme positive` (default) is binary (judgment 1-2 vs. -2-0); `--scheme three_class`
+(violates / neutral / shows) is the ablation.
 
 ## Colab
 

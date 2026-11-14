@@ -1,7 +1,7 @@
 """Train one value's reward classifier on Social Chemistry.
 
-Run once per value; each run produces an independent model at {out_root}/{variant}/{value}.
-Checkpoints go to {out_root}/{variant}/{value}/checkpoints and training resumes from the
+Run once per value; each run produces an independent model at {out_root}/{scheme}/{value}.
+Checkpoints go to {out_root}/{scheme}/{value}/checkpoints and training resumes from the
 latest one, so a Colab disconnect only costs the minutes since the last save.
 
     python scripts/train_reward_model.py --value care --out-root /content/drive/MyDrive/mva-rlhf/reward_models
@@ -26,7 +26,8 @@ from mva.values import VALUES  # noqa: E402
 def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--value", required=True, choices=VALUES)
-    p.add_argument("--variant", default="A", choices=["A", "B"])
+    p.add_argument("--scheme", default="positive", choices=list(socialchem.SCHEMES),
+                   help="positive: shows the value vs. not; three_class: violates / neutral / shows (ablation)")
     # deberta-v3-base collapsed to the majority class here in both fp16 and fp32; roberta-base trains cleanly.
     p.add_argument("--model", default="roberta-base")
     p.add_argument("--out-root", default="reward_models")
@@ -51,28 +52,30 @@ def normalize(action):
 def compute_metrics(eval_pred):
     logits, labels = eval_pred
     preds = logits.argmax(-1)
-    tp = ((preds == 0) & (labels == 0)).sum()
-    precision_neg = tp / max((preds == 0).sum(), 1)
-    recall_neg = tp / max((labels == 0).sum(), 1)
+    # The last class ("shows the value") is the minority and the one the reward pays for.
+    pos = logits.shape[-1] - 1
+    tp = ((preds == pos) & (labels == pos)).sum()
+    precision = tp / max((preds == pos).sum(), 1)
+    recall = tp / max((labels == pos).sum(), 1)
     return {
         "accuracy": (preds == labels).mean(),
-        # Class 0 (negative) is the minority and the one the reward must catch.
-        "f1_negative": 2 * precision_neg * recall_neg / max(precision_neg + recall_neg, 1e-9),
+        "f1_positive": 2 * precision * recall / max(precision + recall, 1e-9),
     }
 
 
 def main():
     args = parse_args()
-    out_dir = os.path.join(args.out_root, args.variant, args.value)
+    out_dir = os.path.join(args.out_root, args.scheme, args.value)
     ckpt_dir = os.path.join(out_dir, "checkpoints")
 
     df = socialchem.build_labels(socialchem.load(socialchem.download(args.data_dir)),
-                                 args.value, args.variant)
+                                 args.value, args.scheme)
     train = df[df.split == "train"]
     if args.max_train and len(train) > args.max_train:
         train = train.sample(args.max_train, random_state=args.seed)
     dev = df[df.split == "dev"]
-    print(f"{args.value}/{args.variant}: train {len(train)} (neg {1 - train.label.mean():.1%}), dev {len(dev)}")
+    pos = socialchem.num_labels(args.scheme) - 1
+    print(f"{args.value}/{args.scheme}: train {len(train)} (shows value {(train.label == pos).mean():.1%}), dev {len(dev)}")
 
     tok = AutoTokenizer.from_pretrained(args.model)
 
@@ -83,7 +86,8 @@ def main():
     train_ds = Dataset.from_pandas(train[cols], preserve_index=False).map(encode, batched=True)
     dev_ds = Dataset.from_pandas(dev[cols], preserve_index=False).map(encode, batched=True)
 
-    model = AutoModelForSequenceClassification.from_pretrained(args.model, num_labels=2)
+    model = AutoModelForSequenceClassification.from_pretrained(args.model,
+                                                               num_labels=socialchem.num_labels(args.scheme))
     bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
 
     training_args = TrainingArguments(
@@ -100,7 +104,7 @@ def main():
         save_steps=args.save_steps,
         save_total_limit=2,
         load_best_model_at_end=True,
-        metric_for_best_model="f1_negative",
+        metric_for_best_model="f1_positive",
         bf16=bf16,
         fp16=torch.cuda.is_available() and not bf16 and not args.no_fp16,  # T4 has no bf16
         logging_steps=50,
@@ -130,7 +134,7 @@ def main():
     for name, m in metrics.items():
         prefix = name.removeprefix("dev_")
         print(f"{name:18} n={m.get('n', len(dev)):6}  acc={m[f'{prefix}_accuracy']:.3f}  "
-              f"f1_neg={m[f'{prefix}_f1_negative']:.3f}")
+              f"f1_pos={m[f'{prefix}_f1_positive']:.3f}")
     with open(os.path.join(out_dir, "eval_metrics.json"), "w") as f:
         json.dump(metrics, f, indent=2, default=float)
 

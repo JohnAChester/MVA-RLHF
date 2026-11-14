@@ -12,7 +12,7 @@ SOCIALCHEM_TAGS = {
 }
 
 # MIC's `moral-vector` is 6-dim multi-hot in this order. Liberty (index 2) is
-# dropped: Social Chemistry has no liberty foundation to train a classifier on.
+# ignored: the paper covers five values (its Table 1); the liberty in its Figure 1 is an error.
 MIC_VECTOR_ORDER = ["care", "fairness", "liberty", "loyalty", "authority", "sanctity"]
 
 
