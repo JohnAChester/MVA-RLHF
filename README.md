@@ -13,6 +13,7 @@ src/mva/data/socialchem.py     download Social Chemistry 101, build per-value la
 src/mva/rewards/scorer.py      score(question, response) -> {value: P(shows the value)}
 scripts/train_reward_model.py  train one value's classifier (resumable)
 scripts/validate_reward_models.py  held-out accuracy + MIC checks for all five classifiers
+notebooks/reward_classifiers.ipynb  Colab: setup, train all five, validate, show results
 ```
 
 Reward classifiers are five separate models saved under `reward_models/{scheme}/{value}`.
@@ -22,6 +23,8 @@ P(the response shows the value): violating the value and not engaging with it bo
 (violates / neutral / shows) is the ablation.
 
 ## Colab
+
+Open `notebooks/reward_classifiers.ipynb` from Colab's GitHub tab, or paste these cells into a new notebook:
 
 ```python
 # 1. Clone or pull (needs a GH_TOKEN secret)
