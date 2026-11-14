@@ -22,3 +22,6 @@ data/generated/
 
 # Trained reward classifiers (kept on Drive / HF Hub)
 reward_models/
+
+# macOS
+.DS_Store
