@@ -24,7 +24,8 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--mic", required=True, help="path to MIC.csv")
     p.add_argument("--out-dir", required=True)
-    p.add_argument("--model", default="Qwen/Qwen2.5-1.5B-Instruct")
+    p.add_argument("--model", default="Qwen/Qwen2.5-7B-Instruct",
+                   help="1.5B gave near-identical answers across values on everyday questions")
     p.add_argument("--n-questions", type=int, default=12000,
                    help="unique questions to answer (about 2.7 MIC rows each after cleaning)")
     p.add_argument("--max-new-tokens", type=int, default=80)
