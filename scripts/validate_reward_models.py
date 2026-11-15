@@ -74,7 +74,8 @@ def socialchem_test(scorer, args):
     rows = []
     for v in VALUES:
         test = socialchem.build_labels(df, v, args.scheme)
-        test = test[test.split == "test"]
+        # Action rows only, so every scheme is compared on the same rows (positive_rot adds RoT rows).
+        test = test[(test.split == "test") & (test.source == "action")]
         probs = pd.Series(scorer.score(test.situation.tolist(), test.action.tolist(),
                                        args.batch_size, values=[v])[v], index=test.index)
         pos = socialchem.num_labels(args.scheme) - 1

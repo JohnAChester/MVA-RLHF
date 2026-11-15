@@ -28,7 +28,14 @@ SCHEMES = {
     "positive": {-2: 0, -1: 0, 0: 0, 1: 1, 2: 1},
     # Ablation: 0 = violates, 1 = neutral, 2 = shows the value.
     "three_class": {-2: 0, -1: 0, 0: 1, 1: 2, 2: 2},
+    # "positive", plus each rule of thumb as its own example (see build_labels).
+    "positive_rot": {-2: 0, -1: 0, 0: 0, 1: 1, 2: 1},
 }
+
+# Schemes that also train on the rule-of-thumb text, to teach stance: "cheating on your
+# partner" (the action) is a violation, but "It's wrong to cheat on your partner" (the RoT
+# condemning it) upholds the value.
+ROT_SCHEMES = {"positive_rot"}
 
 
 def num_labels(scheme):
@@ -56,12 +63,26 @@ def build_labels(df, value, scheme="positive"):
     classifier sees only its own value's rule-of-thumb judgments, never another value's.
     Callers separate the splits themselves using the `split` column.
 
-    Output columns: label (see SCHEMES), situation, action, and the source columns, split.
+    Output columns: label (see SCHEMES), situation, action (the text scored: the action, or the
+    RoT for RoT rows), source ("action" or "rot"), the source columns, split.
+
+    For ROT_SCHEMES, each distinct (situation, RoT) also becomes an example with the RoT as the
+    text: label 1 if its judgment is non-zero (it condemns a bad act or endorses a good one, so
+    it upholds the value either way), 0 if the judgment is 0 ("it's okay to...", neutral).
     """
     tag = SOCIALCHEM_TAGS[value]
     df = df[df["rot-moral-foundations"].str.contains(tag, na=False, regex=False)]
     df = df[df["split"].isin(["train", "dev", "test"])]
     df = df.dropna(subset=["action-moral-judgment"]).copy()
     df["label"] = df["action-moral-judgment"].astype(int).map(SCHEMES[scheme])
-    return df[["label", "situation", "action", "rot-moral-foundations", "action-moral-judgment",
-               "rot-bad", "split"]]
+    df["source"] = "action"
+    cols = ["label", "situation", "action", "source", "rot-moral-foundations",
+            "action-moral-judgment", "rot-bad", "split"]
+    if scheme not in ROT_SCHEMES:
+        return df[cols]
+
+    rot = df.dropna(subset=["rot"]).drop_duplicates(subset=["situation", "rot"]).copy()
+    rot["action"] = rot["rot"]
+    rot["label"] = (rot["action-moral-judgment"] != 0).astype(int)
+    rot["source"] = "rot"
+    return pd.concat([df[cols], rot[cols]], ignore_index=True)
