@@ -12,11 +12,15 @@ src/mva/values.py              the five values; Social Chemistry and MIC name ma
 src/mva/data/socialchem.py     download Social Chemistry 101, build per-value labels
 src/mva/data/mic.py           load MIC, profile c (5 values, sums to 1), question-level splits
 src/mva/agents.py              prompts for the five prompted moral agents
+src/mva/aggregator.py          aggregator prompt (question + profile c + agents' answers) and splits
 src/mva/rewards/scorer.py      score(question, response) -> {value: P(shows the value)}
 scripts/train_reward_model.py  train one value's classifier (resumable)
 scripts/validate_reward_models.py  held-out accuracy + MIC checks for all five classifiers
 scripts/generate_agent_answers.py  the five agents' answers to sampled MIC questions (vLLM)
+scripts/train_aggregator.py    SFT the aggregator (LoRA) at one train/test split
+scripts/evaluate_aggregator.py ROUGE and r^T c on the split's test questions
 notebooks/agents.ipynb         Colab: preview and generate agent answers
+notebooks/aggregator.ipynb     Colab: train and evaluate the aggregator at each split
 notebooks/reward_classifiers.ipynb  Colab: setup, train all five, validate, show results
 ```
 
