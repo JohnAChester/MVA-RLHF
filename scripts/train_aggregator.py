@@ -84,7 +84,7 @@ def main():
         gradient_accumulation_steps=args.grad_accum,
         learning_rate=args.lr,
         lr_scheduler_type="cosine",
-        warmup_ratio=0.03,
+        warmup_steps=0.03,  # a float < 1 is a fraction of total steps (warmup_ratio was removed in transformers 5)
         max_length=args.max_length,
         gradient_checkpointing=True,
         bf16=True,
