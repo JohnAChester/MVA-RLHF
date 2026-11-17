@@ -23,6 +23,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from mva import aggregator  # noqa: E402
+from mva.metrics import rouge  # noqa: E402
 from mva.values import VALUES  # noqa: E402
 
 
@@ -57,14 +58,6 @@ def generate(args, prompts):
     lora = LoRARequest("aggregator", 1, args.adapter) if args.adapter else None
     outs = llm.chat(prompts, params, use_tqdm=True, lora_request=lora)
     return [o.outputs[0].text.strip() for o in outs]
-
-
-def rouge(preds, refs):
-    from rouge_score import rouge_scorer
-    keys = ["rouge1", "rouge2", "rougeL", "rougeLsum"]
-    scorer = rouge_scorer.RougeScorer(keys, use_stemmer=True)
-    scores = [scorer.score(r, p) for p, r in zip(preds, refs)]
-    return {k: float(np.mean([s[k].fmeasure for s in scores])) for k in keys}
 
 
 def main():
