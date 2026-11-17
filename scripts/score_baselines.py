@@ -115,6 +115,18 @@ def main():
             m[f"rTc_{scheme}"] = float((r * C).sum(1).mean())
         metrics["answerers"][name] = m
 
+    # Routing: each row gets the agent for its profile's top value. If the classifiers tell values
+    # apart, this beats every fixed agent; a profile-aware aggregator should beat it too.
+    top = C.argmax(1)
+    preds = [answer_of[f"agent_{VALUES[t]}"][q] for t, q in zip(top, rows.Q)]
+    m = rouge(preds, rows.worker_answer.tolist())
+    for scheme in args.schemes:
+        # (agent, row, value) scores; pick each row's routed agent.
+        R = np.stack([rows[[f"agent_{a}__{scheme}__{v}" for v in VALUES]].to_numpy() for a in VALUES])
+        r = R[top, np.arange(len(rows))]
+        m[f"rTc_{scheme}"] = float((r * C).sum(1).mean())
+    metrics["answerers"]["routing"] = m
+
     for scheme in args.schemes:
         matrix = pd.DataFrame(
             [[scores[f"{name}__{scheme}__{v}"].mean() for v in VALUES] for name in answerers],
