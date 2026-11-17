@@ -30,7 +30,10 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--value", required=True, choices=VALUES)
     p.add_argument("--scheme", default="positive", choices=list(socialchem.SCHEMES),
-                   help="positive: shows the value vs. not; three_class: violates / neutral / shows (ablation)")
+                   help="positive: shows the value vs. not; three_class: violates / neutral / shows (ablation); "
+                        "*_rot: also train on RoT text; contrast*: add cross-value negatives")
+    p.add_argument("--neg-ratio", type=float, default=1.0,
+                   help="contrast schemes: cross-value negatives per own positive, in each split")
     # deberta-v3-base collapsed to the majority class here in both fp16 and fp32; roberta-base trains cleanly.
     p.add_argument("--model", default="roberta-base")
     p.add_argument("--out-root", default="reward_models")
@@ -74,13 +77,14 @@ def main():
     ckpt_dir = os.path.join(out_dir, "checkpoints")
 
     df = socialchem.build_labels(socialchem.load(socialchem.download(args.data_dir)),
-                                 args.value, args.scheme)
+                                 args.value, args.scheme, neg_ratio=args.neg_ratio, seed=args.seed)
     train = df[df.split == "train"]
     if args.max_train and len(train) > args.max_train:
         train = train.sample(args.max_train, random_state=args.seed)
     dev = df[df.split == "dev"]
     pos = socialchem.num_labels(args.scheme) - 1
     print(f"{args.value}/{args.scheme}: train {len(train)} (shows value {(train.label == pos).mean():.1%}), dev {len(dev)}")
+    print(f"train by source: {train.source.value_counts().to_dict()}")
 
     tok = AutoTokenizer.from_pretrained(args.model)
 

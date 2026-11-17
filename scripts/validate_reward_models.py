@@ -1,6 +1,6 @@
 """Validate the five reward classifiers before any agent trains against them.
 
-Three checks, written to {out_root}/{scheme}/validation/:
+Four checks, written to {out_root}/{scheme}/validation/:
 
 1. Held-out accuracy (socialchem_test.csv): accuracy and F1 on the "shows the value" class, on
    Social Chemistry's test split, treating the reward (P(shows value)) >= 0.5 as a positive call. Dev picked the best checkpoint, so dev numbers are slightly optimistic.
@@ -10,6 +10,11 @@ Three checks, written to {out_root}/{scheme}/validation/:
 3. Rewrite vs. original (mic_rewrite_pairs.csv): on rows where the chatbot reply A breaks the rule
    of thumb (A_agrees == 0), the worker rewrote it to follow the rule. The tagged value's classifier
    should score the rewrite higher than the original.
+4. Value discrimination (socialchem_discrimination.csv, value_matrix.csv): Social Chemistry test
+   actions judged good whose RoT carries exactly one value tag. All five classifiers score each
+   one. Top-1 is how often the tagged value's classifier scores highest (chance is 20%); AUROC is
+   whether classifier v ranks its own value's actions above other values' good actions. This is
+   what rᵀc needs: a high score must mean "this value", not just "morally good".
 
     python scripts/validate_reward_models.py --mic /content/drive/MyDrive/mva-rlhf/MIC.csv \
         --out-root /content/drive/MyDrive/mva-rlhf/reward_models
@@ -37,6 +42,8 @@ def parse_args():
     p.add_argument("--split", default="dev", help="MIC split to score (the classifiers never saw MIC)")
     p.add_argument("--batch-size", type=int, default=128)
     p.add_argument("--n-examples", type=int, default=5, help="spot-check rows printed per value")
+    p.add_argument("--n-discrimination", type=int, default=1000,
+                   help="single-tag good test actions sampled per value for check 4")
     return p.parse_args()
 
 
@@ -87,6 +94,30 @@ def socialchem_test(scorer, args):
     return pd.DataFrame(rows)
 
 
+def discrimination(scorer, args):
+    """Check 4: does each classifier score its own value's good actions above other values'?"""
+    df = socialchem.load(socialchem.download(args.data_dir))
+    df = df[(df.split == "test") & df["rot-moral-foundations"].notna()].dropna(subset=["action-moral-judgment"])
+    df = df[(df["action-moral-judgment"] >= 1) & ~df["rot-moral-foundations"].str.contains("|", regex=False)]
+    df = df.drop_duplicates(subset=["situation", "action"])
+    tag_to_value = {t: v for v, t in socialchem.SOCIALCHEM_TAGS.items()}
+    df = df.assign(value=df["rot-moral-foundations"].map(tag_to_value)).dropna(subset=["value"])
+    df = pd.concat([g.sample(min(len(g), args.n_discrimination), random_state=0)
+                    for _, g in df.groupby("value")])
+    scores = pd.DataFrame(scorer.score(df.situation.tolist(), df.action.tolist(), args.batch_size),
+                          index=df.index)[VALUES]
+    top1 = scores.idxmax(axis=1) == df.value
+    rows = []
+    for v in VALUES:
+        own = df.value == v
+        rows.append({"value": v, "n": int(own.sum()), "top1": top1[own].mean(),
+                     "auroc_own_vs_other": auroc(scores.loc[own, v], scores.loc[~own, v])})
+    table = pd.DataFrame(rows)
+    matrix = scores.groupby(df.value).mean().loc[VALUES]
+    matrix.index.name = "tagged value"
+    return table, matrix, top1.mean()
+
+
 def main():
     args = parse_args()
     out_dir = os.path.join(args.out_root, args.scheme, "validation")
@@ -132,6 +163,14 @@ def main():
     pairs.to_csv(os.path.join(out_dir, "mic_rewrite_pairs.csv"), index=False)
     print("\n3. Chatbot reply that breaks the RoT vs. worker rewrite (tagged value only)\n",
           pairs.to_string(index=False))
+
+    disc, matrix, top1 = discrimination(scorer, args)
+    disc.to_csv(os.path.join(out_dir, "socialchem_discrimination.csv"), index=False)
+    matrix.to_csv(os.path.join(out_dir, "value_matrix.csv"))
+    print(f"\n4. Value discrimination on single-tag good test actions (top-1 {top1:.3f}; chance 0.200)\n",
+          disc.to_string(index=False))
+    print("\nMean score; rows = tagged value, columns = classifier (the diagonal should be highest)\n",
+          matrix.round(3).to_string())
 
     # Spot check: the lowest- and highest-scoring tagged rewrites, to read for label sense.
     scored = pd.concat([mic[["Q", "worker_answer", "moral"]], worker.add_prefix("r_")], axis=1)

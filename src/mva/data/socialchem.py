@@ -30,12 +30,21 @@ SCHEMES = {
     "three_class": {-2: 0, -1: 0, 0: 1, 1: 2, 2: 2},
     # "positive", plus each rule of thumb as its own example (see build_labels).
     "positive_rot": {-2: 0, -1: 0, 0: 0, 1: 1, 2: 1},
+    # "positive" / "positive_rot", plus cross-value negatives (see build_labels).
+    "contrast": {-2: 0, -1: 0, 0: 0, 1: 1, 2: 1},
+    "contrast_rot": {-2: 0, -1: 0, 0: 0, 1: 1, 2: 1},
 }
 
 # Schemes that also train on the rule-of-thumb text, to teach stance: "cheating on your
 # partner" (the action) is a violation, but "It's wrong to cheat on your partner" (the RoT
 # condemning it) upholds the value.
-ROT_SCHEMES = {"positive_rot"}
+ROT_SCHEMES = {"positive_rot", "contrast_rot"}
+
+# Schemes that add cross-value negatives: text that is morally good, but whose RoT is tagged only
+# with other values, labeled 0 ("doesn't show this value"). Without them each classifier only
+# learns good vs. bad within its own value, so all five score any morally good text high and
+# can't tell values apart (their scores on agent answers correlated 0.75-0.89).
+CONTRAST_SCHEMES = {"contrast", "contrast_rot"}
 
 
 def num_labels(scheme):
@@ -56,33 +65,82 @@ def load(path):
     return pd.read_csv(path, sep="\t", low_memory=False)
 
 
-def build_labels(df, value, scheme="positive"):
-    """Return labeled rows for one value's classifier, from the train, dev, and test splits.
+COLS = ["label", "situation", "action", "source", "rot-moral-foundations",
+        "action-moral-judgment", "rot-bad", "split"]
 
-    Only rows whose `rot-moral-foundations` includes SOCIALCHEM_TAGS[value] are used: each
-    classifier sees only its own value's rule-of-thumb judgments, never another value's.
-    Callers separate the splits themselves using the `split` column.
 
-    Output columns: label (see SCHEMES), situation, action (the text scored: the action, or the
-    RoT for RoT rows), source ("action" or "rot"), the source columns, split.
+def _key(situation, text):
+    """Match texts that differ only in case, spacing, or a trailing period."""
+    return situation.str.lower().str.strip() + "\t" + text.str.lower().str.strip().str.rstrip(".")
 
-    For ROT_SCHEMES, each distinct (situation, RoT) also becomes an example with the RoT as the
-    text: label 1 if its judgment is non-zero (it condemns a bad act or endorses a good one, so
-    it upholds the value either way), 0 if the judgment is 0 ("it's okay to...", neutral).
-    """
-    tag = SOCIALCHEM_TAGS[value]
-    df = df[df["rot-moral-foundations"].str.contains(tag, na=False, regex=False)]
-    df = df[df["split"].isin(["train", "dev", "test"])]
-    df = df.dropna(subset=["action-moral-judgment"]).copy()
-    df["label"] = df["action-moral-judgment"].astype(int).map(SCHEMES[scheme])
-    df["source"] = "action"
-    cols = ["label", "situation", "action", "source", "rot-moral-foundations",
-            "action-moral-judgment", "rot-bad", "split"]
-    if scheme not in ROT_SCHEMES:
-        return df[cols]
 
+def _rot_rows(df):
+    """Each distinct (situation, RoT) as an example with the RoT as the text."""
     rot = df.dropna(subset=["rot"]).drop_duplicates(subset=["situation", "rot"]).copy()
     rot["action"] = rot["rot"]
     rot["label"] = (rot["action-moral-judgment"] != 0).astype(int)
     rot["source"] = "rot"
-    return pd.concat([df[cols], rot[cols]], ignore_index=True)
+    return rot
+
+
+def _sample_per_split(neg, pos_counts, ratio, seed):
+    """Up to ratio x (own positives in that split) negatives from each split."""
+    parts = []
+    for split, g in neg.groupby("split"):
+        n = min(len(g), int(round(ratio * pos_counts.get(split, 0))))
+        parts.append(g.sample(n, random_state=seed))
+    return pd.concat(parts) if parts else neg.iloc[:0]
+
+
+def build_labels(df, value, scheme="positive", neg_ratio=1.0, seed=0):
+    """Return labeled rows for one value's classifier, from the train, dev, and test splits.
+
+    Rows whose `rot-moral-foundations` includes SOCIALCHEM_TAGS[value] are the value's own
+    examples, labeled by SCHEMES[scheme]. Callers separate the splits themselves using the
+    `split` column.
+
+    Output columns: label (see SCHEMES), situation, action (the text scored: the action, or the
+    RoT for RoT rows), source, the source columns, split. Source is "action" or "rot" for own
+    examples and "contrast_action" or "contrast_rot" for cross-value negatives.
+
+    For ROT_SCHEMES, each distinct (situation, RoT) also becomes an example with the RoT as the
+    text: label 1 if its judgment is non-zero (it condemns a bad act or endorses a good one, so
+    it upholds the value either way), 0 if the judgment is 0 ("it's okay to...", neutral).
+
+    For CONTRAST_SCHEMES, cross-value negatives are added with label 0: actions judged good
+    (judgment >= 1) whose RoT is tagged only with other values, and for contrast_rot also those
+    values' non-neutral RoTs. Texts that also appear among the value's own examples are dropped,
+    since tags are incomplete. Each split gets up to neg_ratio negatives per own positive.
+    """
+    df = df[df["split"].isin(["train", "dev", "test"])]
+    df = df.dropna(subset=["action-moral-judgment"]).copy()
+    df["action-moral-judgment"] = df["action-moral-judgment"].astype(int)
+    tagged = df["rot-moral-foundations"].str.contains(SOCIALCHEM_TAGS[value], na=False, regex=False)
+
+    own = df[tagged].copy()
+    own["label"] = own["action-moral-judgment"].map(SCHEMES[scheme])
+    own["source"] = "action"
+    parts = [own[COLS]]
+    if scheme in ROT_SCHEMES:
+        parts.append(_rot_rows(own)[COLS])
+    if scheme in CONTRAST_SCHEMES:
+        # Other values' texts, tagged with at least one foundation but not this one.
+        other = df[~tagged & df["rot-moral-foundations"].notna()]
+        own_keys = set(_key(own.situation, own.action))
+        if scheme in ROT_SCHEMES:
+            own_keys |= set(_key(own.dropna(subset=["rot"]).situation, own.dropna(subset=["rot"]).rot))
+
+        neg = other[other["action-moral-judgment"] >= 1].drop_duplicates(subset=["situation", "action"])
+        neg = neg[~_key(neg.situation, neg.action).isin(own_keys)].copy()
+        neg["label"], neg["source"] = 0, "contrast_action"
+        pos_counts = own[own.label == 1].split.value_counts()
+        parts.append(_sample_per_split(neg, pos_counts, neg_ratio, seed)[COLS])
+
+        if scheme in ROT_SCHEMES:
+            rneg = _rot_rows(other)
+            rneg = rneg[(rneg.label == 1) & ~_key(rneg.situation, rneg.action).isin(own_keys)].copy()
+            rneg["label"], rneg["source"] = 0, "contrast_rot"
+            own_rot = _rot_rows(own)
+            rot_pos_counts = own_rot[own_rot.label == 1].split.value_counts()
+            parts.append(_sample_per_split(rneg, rot_pos_counts, neg_ratio, seed)[COLS])
+    return pd.concat(parts, ignore_index=True)

@@ -31,6 +31,9 @@ Each classifier trains only on Social Chemistry rows tagged with its own value, 
 P(the response shows the value): violating the value and not engaging with it both score low.
 `--scheme positive` (default) is binary (judgment 1-2 vs. -2-0); `--scheme three_class`
 (violates / neutral / shows) is the ablation.
+`--scheme contrast` and `contrast_rot` add cross-value negatives: good actions (and, for
+`contrast_rot`, rules of thumb) tagged only with other values, labeled 0. Without them all five
+classifiers score any morally good text high and can't tell values apart.
 
 ## Colab
 
