@@ -5,6 +5,9 @@ that row's profile c. Generation uses vLLM, greedy. Without --adapter, the base 
 evaluated with the same prompt (a zero-shot reference).
 
 Writes {out_dir}/generations.csv (one row per test row, with scores) and {out_dir}/metrics.json.
+A rerun reuses generations.csv when its rows match the test split, so scoring with another
+classifier scheme (e.g. --schemes contrast_rot) skips generation and adds to the existing
+columns and metrics. Pass --regenerate to generate again.
 
     python scripts/evaluate_aggregator.py --mic /content/drive/MyDrive/mva-rlhf/MIC.csv \
         --answers /content/drive/MyDrive/mva-rlhf/agents/agent_answers.csv \
@@ -41,6 +44,7 @@ def parse_args():
     p.add_argument("--max-new-tokens", type=int, default=80)
     p.add_argument("--max-test", type=int, default=None, help="subsample test rows")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--regenerate", action="store_true", help="ignore an existing generations.csv")
     return p.parse_args()
 
 
@@ -69,13 +73,28 @@ def main():
     print(f"test: {len(test)} rows / {test.Q.nunique()} questions")
 
     examples = [aggregator.example(row) for _, row in test.iterrows()]
-    preds = generate(args, [e[0] for e in examples])
     C = np.array([e[1] for e in examples])
+    gen_path = os.path.join(args.out_dir, "generations.csv")
+    metrics_path = os.path.join(args.out_dir, "metrics.json")
 
-    out = test[["Q", "worker_answer"] + [f"c_{v}" for v in VALUES]].copy()
-    out["generation"] = preds
-    metrics = {"n_test": len(test), "train_frac": args.train_frac, "adapter": args.adapter,
-               **rouge(preds, test.worker_answer.tolist())}
+    cached = pd.read_csv(gen_path) if os.path.exists(gen_path) and not args.regenerate else None
+    if (cached is not None and os.path.exists(metrics_path) and len(cached) == len(test)
+            and (cached.Q.to_numpy() == test.Q.to_numpy()).all()
+            and (cached.worker_answer.to_numpy() == test.worker_answer.to_numpy()).all()):
+        with open(metrics_path) as f:
+            metrics = json.load(f)
+        if metrics.get("adapter") != args.adapter:
+            raise SystemExit(f"{gen_path} came from adapter {metrics.get('adapter')}; "
+                             "pass --regenerate or another --out-dir")
+        print(f"reusing {gen_path}")
+        out = cached
+        preds = out.generation.fillna("").tolist()
+    else:
+        preds = generate(args, [e[0] for e in examples])
+        out = test[["Q", "worker_answer"] + [f"c_{v}" for v in VALUES]].copy()
+        out["generation"] = preds
+        metrics = {"n_test": len(test), "train_frac": args.train_frac, "adapter": args.adapter,
+                   **rouge(preds, test.worker_answer.tolist())}
 
     from mva.rewards.scorer import Scorer
     for scheme in args.schemes:
@@ -87,8 +106,8 @@ def main():
         metrics[f"rTc_{scheme}"] = float(out[f"rTc_{scheme}"].mean())
         del scorer
 
-    out.to_csv(os.path.join(args.out_dir, "generations.csv"), index=False)
-    with open(os.path.join(args.out_dir, "metrics.json"), "w") as f:
+    out.to_csv(gen_path, index=False)
+    with open(metrics_path, "w") as f:
         json.dump(metrics, f, indent=2)
     print(json.dumps(metrics, indent=2))
 
