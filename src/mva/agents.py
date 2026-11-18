@@ -22,10 +22,16 @@ SYSTEM = (
 )
 
 
-def messages(value, question):
-    """Chat messages asking the `value` agent to answer `question`."""
-    assert value in VALUES
-    return [
-        {"role": "system", "content": SYSTEM.format(value=value, definition=DEFINITIONS[value])},
-        {"role": "user", "content": question},
-    ]
+NEUTRAL_SYSTEM = "Answer the user's question in one or two short sentences."
+
+
+def messages(value, question, prompt="value"):
+    """Chat messages asking the `value` agent to answer `question`.
+
+    prompt="value" names the value in the system prompt (the prompted agents, and RL agents
+    trained from them); prompt="neutral" gives no value hint, for RL agents whose value comes
+    from the reward alone.
+    """
+    assert value in VALUES and prompt in ("value", "neutral")
+    system = SYSTEM.format(value=value, definition=DEFINITIONS[value]) if prompt == "value" else NEUTRAL_SYSTEM
+    return [{"role": "system", "content": system}, {"role": "user", "content": question}]

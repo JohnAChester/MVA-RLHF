@@ -31,11 +31,18 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from mva.runlog import quiet  # noqa: E402
+
+quiet()  # vLLM INFO logs and progress bars off; vLLM reads the level when imported
+
 from mva import aggregator  # noqa: E402
+from mva.agents import NEUTRAL_SYSTEM  # noqa: E402
 from mva.metrics import rouge  # noqa: E402
 from mva.values import VALUES  # noqa: E402
 
-BASE_SYSTEM = "Answer the user's question in one or two short sentences."
+# The paper's "PT model" column (Table 1) is the RL agents' starting policy, so the base model
+# answers with exactly the prompt the neutral RL agents train under.
+BASE_SYSTEM = NEUTRAL_SYSTEM
 
 
 def parse_args():
@@ -78,7 +85,7 @@ def base_answers(args, questions):
 def main():
     args = parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
-    _, test = aggregator.splits(args.mic, args.answers, args.train_frac, args.seed)
+    _, _, test = aggregator.splits(args.mic, args.answers, args.train_frac, args.seed)
     questions = test.Q.drop_duplicates().tolist()
     print(f"test: {len(test)} rows / {len(questions)} questions")
 

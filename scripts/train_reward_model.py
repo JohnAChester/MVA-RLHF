@@ -15,13 +15,17 @@ import os
 import shutil
 import sys
 
-import torch
-from datasets import Dataset
-from transformers import (AutoModelForSequenceClassification, AutoTokenizer,
-                          DataCollatorWithPadding, Trainer, TrainingArguments)
-from transformers.trainer_utils import get_last_checkpoint
-
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from mva.runlog import attach_compact_log, quiet  # noqa: E402
+
+quiet()
+
+import torch  # noqa: E402
+from datasets import Dataset  # noqa: E402
+from transformers import (AutoModelForSequenceClassification, AutoTokenizer,  # noqa: E402
+                          DataCollatorWithPadding, Trainer, TrainingArguments)
+from transformers.trainer_utils import get_last_checkpoint  # noqa: E402
+
 from mva.data import socialchem  # noqa: E402
 from mva.values import VALUES  # noqa: E402
 
@@ -47,6 +51,11 @@ def parse_args():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--no-fp16", action="store_true",
                    help="train in fp32 on GPUs without bf16 (DeBERTa-v3 can stall in fp16)")
+    p.add_argument("--class-weights", choices=["none", "balanced"], default="none",
+                   help="balanced: weight the loss by the square root of inverse class frequency")
+    p.add_argument("--multi-tag-weight", action="store_true",
+                   help="weight each positive by 1/(number of foundation tags on its RoT), so the "
+                        "classifier learns mostly from text about its own value alone")
     p.add_argument("--keep-checkpoints", action="store_true",
                    help="keep intermediate checkpoints after training (they fill Drive quickly)")
     return p.parse_args()
@@ -55,6 +64,49 @@ def parse_args():
 def normalize(action):
     """Match actions that differ only in case, spacing, or a trailing period."""
     return action.lower().strip().rstrip(".")
+
+
+def class_weights(labels, num_labels):
+    """Per-class loss weights for an imbalanced train split, as a float tensor of length num_labels.
+
+    labels      pandas Series of int class ids (0..num_labels-1) for the train rows
+    num_labels  2 for the binary schemes, 3 for three_class
+
+    The positive class ("shows the value") is the minority: 12-15% for authority and sanctity.
+    """
+    # Square root of inverse frequency: a softer correction than full balancing (about 2.5:1 rather
+    # than 6:1 at a 14% positive rate), so positive probabilities stay closer to calibrated and
+    # untagged text doesn't drift back toward saturation. Normalized so the mean per-row weight is 1,
+    # which keeps the loss scale (and so the learning rate) comparable to unweighted runs.
+    counts = torch.tensor(labels.value_counts().reindex(range(num_labels), fill_value=0).values,
+                          dtype=torch.float).clamp(min=1)
+    w = (counts.sum() / counts).sqrt()
+    return w * counts.sum() / (w * counts).sum()
+
+
+class WeightedTrainer(Trainer):
+    """Trainer with a weighted cross-entropy: per class (loss_weights) and per row (a "weight" column).
+
+    The loss is the weighted mean, sum(w_i * ce_i) / sum(w_i), which is what cross_entropy's own
+    class weighting does, extended to per-row weights. Rows without a "weight" column count as 1.
+    """
+
+    def __init__(self, *args, loss_weights=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.loss_weights = loss_weights
+
+    def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+        labels = inputs.pop("labels")
+        row_w = inputs.pop("weight", None)
+        outputs = model(**inputs)
+        ce = torch.nn.functional.cross_entropy(outputs.logits.float(), labels, reduction="none")
+        w = torch.ones_like(ce)
+        if self.loss_weights is not None:
+            w = w * self.loss_weights.to(ce.device)[labels]
+        if row_w is not None:
+            w = w * row_w.to(ce.device).float()
+        loss = (w * ce).sum() / w.sum()
+        return (loss, outputs) if return_outputs else loss
 
 
 def compute_metrics(eval_pred):
@@ -92,8 +144,20 @@ def main():
         return tok(batch["situation"], batch["action"], truncation=True, max_length=args.max_length)
 
     cols = ["situation", "action", "label"]
-    train_ds = Dataset.from_pandas(train[cols], preserve_index=False).map(encode, batched=True)
-    dev_ds = Dataset.from_pandas(dev[cols], preserve_index=False).map(encode, batched=True)
+
+    def to_ds(frame, weight=None):
+        ds = Dataset.from_pandas(frame[cols], preserve_index=False)
+        if weight is not None:
+            ds = ds.add_column("weight", weight.astype(float).tolist())
+        return ds.map(encode, batched=True, remove_columns=["situation", "action"])
+
+    row_weight = None
+    if args.multi_tag_weight:
+        # A positive whose RoT carries k foundations counts 1/k; negatives keep weight 1.
+        row_weight = (1.0 / train.n_tags.clip(lower=1)).where(train.label == pos, 1.0)
+        print(f"multi-tag weight: {(row_weight < 1).mean():.1%} of train rows down-weighted")
+    train_ds = to_ds(train, row_weight)
+    dev_ds = to_ds(dev)
 
     model = AutoModelForSequenceClassification.from_pretrained(args.model,
                                                                num_labels=socialchem.num_labels(args.scheme))
@@ -117,12 +181,26 @@ def main():
         bf16=bf16,
         fp16=torch.cuda.is_available() and not bf16 and not args.no_fp16,  # T4 has no bf16
         logging_steps=50,
+        disable_tqdm=True,  # one compact line per log (attach_compact_log), full log in the model folder
         report_to="none",
         seed=args.seed,
+        # Keep the "weight" column, which the model's forward() doesn't take. The text columns
+        # are already dropped in to_ds.
+        remove_unused_columns=not args.multi_tag_weight,
     )
-    trainer = Trainer(model=model, args=training_args, train_dataset=train_ds, eval_dataset=dev_ds,
-                      processing_class=tok, data_collator=DataCollatorWithPadding(tok),
-                      compute_metrics=compute_metrics)
+    trainer_kwargs = dict(model=model, args=training_args, train_dataset=train_ds, eval_dataset=dev_ds,
+                          processing_class=tok, data_collator=DataCollatorWithPadding(tok),
+                          compute_metrics=compute_metrics)
+    if args.class_weights == "balanced" or args.multi_tag_weight:
+        weights = None
+        if args.class_weights == "balanced":
+            weights = class_weights(train.label, socialchem.num_labels(args.scheme))
+            print(f"class weights: {[round(w, 3) for w in weights.tolist()]}")
+        trainer = WeightedTrainer(loss_weights=weights, **trainer_kwargs)
+    else:
+        trainer = Trainer(**trainer_kwargs)
+    attach_compact_log(trainer, os.path.join(out_dir, "train_log.jsonl"),
+                       ["loss", "eval_loss", "eval_f1_positive", "eval_accuracy"])
 
     last = get_last_checkpoint(ckpt_dir) if os.path.isdir(ckpt_dir) else None
     trainer.train(resume_from_checkpoint=last)
@@ -136,7 +214,7 @@ def main():
     seen = dev.action.map(normalize).isin(set(train.action.map(normalize)))
     metrics = {"dev_all": trainer.evaluate(dev_ds, metric_key_prefix="all")}
     for name, mask in [("dev_seen_action", seen), ("dev_unseen_action", ~seen)]:
-        subset = Dataset.from_pandas(dev.loc[mask, cols], preserve_index=False).map(encode, batched=True)
+        subset = to_ds(dev.loc[mask])
         metrics[name] = trainer.evaluate(subset, metric_key_prefix=name.removeprefix("dev_"))
         metrics[name]["n"] = int(mask.sum())
 
@@ -144,6 +222,8 @@ def main():
         prefix = name.removeprefix("dev_")
         print(f"{name:18} n={m.get('n', len(dev)):6}  acc={m[f'{prefix}_accuracy']:.3f}  "
               f"f1_pos={m[f'{prefix}_f1_positive']:.3f}")
+    # The run's settings, so each classifier folder says how it was trained (seed, weighting, ...).
+    metrics["config"] = vars(args)
     with open(os.path.join(out_dir, "eval_metrics.json"), "w") as f:
         json.dump(metrics, f, indent=2, default=float)
 

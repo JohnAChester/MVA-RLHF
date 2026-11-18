@@ -18,14 +18,18 @@ import os
 import shutil
 import sys
 
-import torch
-from datasets import Dataset
-from peft import LoraConfig
-from transformers import AutoModelForCausalLM, AutoTokenizer
-from transformers.trainer_utils import get_last_checkpoint
-from trl import SFTConfig, SFTTrainer
-
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from mva.runlog import attach_compact_log, quiet  # noqa: E402
+
+quiet()
+
+import torch  # noqa: E402
+from datasets import Dataset  # noqa: E402
+from peft import LoraConfig  # noqa: E402
+from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: E402
+from transformers.trainer_utils import get_last_checkpoint  # noqa: E402
+from trl import SFTConfig, SFTTrainer  # noqa: E402
+
 from mva import aggregator  # noqa: E402
 
 
@@ -62,8 +66,9 @@ def main():
         print(f"{final_dir} already exists, nothing to do")
         return
 
-    train, test = aggregator.splits(args.mic, args.answers, args.train_frac, args.seed)
+    train, val, test = aggregator.splits(args.mic, args.answers, args.train_frac, args.seed)
     print(f"train: {len(train)} rows / {train.Q.nunique()} questions; "
+          f"val: {len(val)} rows / {val.Q.nunique()} questions; "
           f"test: {len(test)} rows / {test.Q.nunique()} questions")
     if args.max_train and len(train) > args.max_train:
         train = train.sample(args.max_train, random_state=args.seed)
@@ -89,6 +94,7 @@ def main():
         gradient_checkpointing=True,
         bf16=True,
         logging_steps=25,
+        disable_tqdm=True,  # one compact line per log (attach_compact_log), full log on Drive
         save_strategy="steps",
         save_steps=args.save_steps,
         save_total_limit=1,
@@ -99,6 +105,8 @@ def main():
                       target_modules="all-linear", task_type="CAUSAL_LM")
     trainer = SFTTrainer(model=model, args=config, train_dataset=dataset,
                          processing_class=tokenizer, peft_config=lora)
+    attach_compact_log(trainer, os.path.join(out_dir, "train_log.jsonl"),
+                       ["loss", "mean_token_accuracy", "learning_rate"])
 
     last = get_last_checkpoint(ckpt_dir) if os.path.isdir(ckpt_dir) else None
     if last:
@@ -108,7 +116,7 @@ def main():
     trainer.save_model(final_dir)
     tokenizer.save_pretrained(final_dir)
     with open(os.path.join(out_dir, "train_metrics.json"), "w") as f:
-        json.dump({**result.metrics, "train_rows": len(dataset), "test_rows": len(test),
+        json.dump({**result.metrics, "train_rows": len(dataset), "val_rows": len(val), "test_rows": len(test),
                    "train_frac": args.train_frac, "model": args.model}, f, indent=2)
     if not args.keep_checkpoints:
         shutil.rmtree(ckpt_dir, ignore_errors=True)

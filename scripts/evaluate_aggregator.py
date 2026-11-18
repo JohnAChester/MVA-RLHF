@@ -25,6 +25,10 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from mva.runlog import quiet  # noqa: E402
+
+quiet()  # vLLM INFO logs and progress bars off; vLLM reads the level when imported
+
 from mva import aggregator  # noqa: E402
 from mva.metrics import rouge  # noqa: E402
 from mva.values import VALUES  # noqa: E402
@@ -42,7 +46,10 @@ def parse_args():
                    help="classifier sets to compute rᵀc with")
     p.add_argument("--out-dir", required=True)
     p.add_argument("--max-new-tokens", type=int, default=80)
-    p.add_argument("--max-test", type=int, default=None, help="subsample test rows")
+    p.add_argument("--eval-set", choices=["test", "val"], default="test",
+                   help="val (5%% of the training questions) for choosing checkpoints and settings; "
+                        "test only for the reported numbers")
+    p.add_argument("--max-test", type=int, default=None, help="subsample the evaluated rows")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--regenerate", action="store_true", help="ignore an existing generations.csv")
     return p.parse_args()
@@ -67,10 +74,12 @@ def generate(args, prompts):
 def main():
     args = parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
-    _, test = aggregator.splits(args.mic, args.answers, args.train_frac, args.seed)
+    _, val, test = aggregator.splits(args.mic, args.answers, args.train_frac, args.seed)
+    if args.eval_set == "val":
+        test = val  # the rest of the script calls whichever set is evaluated "test"
     if args.max_test and len(test) > args.max_test:
         test = test.sample(args.max_test, random_state=args.seed).reset_index(drop=True)
-    print(f"test: {len(test)} rows / {test.Q.nunique()} questions")
+    print(f"{args.eval_set}: {len(test)} rows / {test.Q.nunique()} questions")
 
     examples = [aggregator.example(row) for _, row in test.iterrows()]
     C = np.array([e[1] for e in examples])
@@ -93,7 +102,8 @@ def main():
         preds = generate(args, [e[0] for e in examples])
         out = test[["Q", "worker_answer"] + [f"c_{v}" for v in VALUES]].copy()
         out["generation"] = preds
-        metrics = {"n_test": len(test), "train_frac": args.train_frac, "adapter": args.adapter,
+        metrics = {"eval_set": args.eval_set, "n_test": len(test), "train_frac": args.train_frac,
+                   "adapter": args.adapter,
                    **rouge(preds, test.worker_answer.tolist())}
 
     from mva.rewards.scorer import Scorer

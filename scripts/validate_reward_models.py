@@ -89,8 +89,11 @@ def socialchem_test(scorer, args):
         pred, label = probs >= 0.5, test.label == pos
         tp = (pred & label).sum()
         p, r = tp / max(pred.sum(), 1), tp / max(label.sum(), 1)
+        # F1 depends on the 0.5 threshold, which class weighting moves; AUROC doesn't. If weighting
+        # lifts F1 but not AUROC, it recalibrated the scores without improving the ranking.
         rows.append({"value": v, "n": len(test), "pos_rate": label.mean(),
-                     "accuracy_pos_vs_rest": (pred == label).mean(), "f1_positive": 2 * p * r / max(p + r, 1e-9)})
+                     "accuracy_pos_vs_rest": (pred == label).mean(), "f1_positive": 2 * p * r / max(p + r, 1e-9),
+                     "auroc": auroc(probs[label], probs[~label])})
     return pd.DataFrame(rows)
 
 

@@ -14,9 +14,12 @@ src/mva/data/mic.py           load MIC, profile c (5 values, sums to 1), questio
 src/mva/agents.py              prompts for the five prompted moral agents
 src/mva/aggregator.py          aggregator prompt (question + profile c + agents' answers) and splits
 src/mva/metrics.py             ROUGE, shared by the evaluation scripts
-src/mva/rewards/scorer.py      score(question, response) -> {value: P(shows the value)}
+src/mva/rewards/scorer.py      score(question, response) -> {value: P(shows the value)}; normalize=True gives z-scores
+src/mva/rewards/rl.py          GRPO reward r . w (one-hot for an agent, profile c for the aggregator)
 scripts/train_reward_model.py  train one value's classifier (resumable)
 scripts/validate_reward_models.py  held-out accuracy + MIC checks for all five classifiers
+scripts/fit_score_norm.py      per-value score mean/std on MIC train replies, for normalized RL rewards
+scripts/train_grpo.py          GRPO + LoRA: a moral agent (reward r_v) or the aggregator (reward r^T c)
 scripts/generate_agent_answers.py  the five agents' answers to sampled MIC questions (vLLM)
 scripts/train_aggregator.py    SFT the aggregator (LoRA) at one train/test split
 scripts/evaluate_aggregator.py ROUGE and r^T c on the split's test questions

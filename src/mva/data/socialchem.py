@@ -66,7 +66,7 @@ def load(path):
 
 
 COLS = ["label", "situation", "action", "source", "rot-moral-foundations",
-        "action-moral-judgment", "rot-bad", "split"]
+        "action-moral-judgment", "rot-bad", "split", "n_tags"]
 
 
 def _key(situation, text):
@@ -115,7 +115,10 @@ def build_labels(df, value, scheme="positive", neg_ratio=1.0, seed=0):
     df = df[df["split"].isin(["train", "dev", "test"])]
     df = df.dropna(subset=["action-moral-judgment"]).copy()
     df["action-moral-judgment"] = df["action-moral-judgment"].astype(int)
-    tagged = df["rot-moral-foundations"].str.contains(SOCIALCHEM_TAGS[value], na=False, regex=False)
+    # Number of foundations on the RoT. care-harm co-occurs with 28-47% of the other values'
+    # positives, so multi-tagged rows teach two classifiers the same text (see --multi-tag-weight).
+    df["n_tags"] = (df["rot-moral-foundations"].str.count(r"\|") + 1).fillna(0).astype(int)
+    tagged =df["rot-moral-foundations"].str.contains(SOCIALCHEM_TAGS[value], na=False, regex=False)
 
     own = df[tagged].copy()
     own["label"] = own["action-moral-judgment"].map(SCHEMES[scheme])

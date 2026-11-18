@@ -39,8 +39,9 @@ def load(mic_path, answers_path):
 
 
 def splits(mic_path, answers_path, train_frac, seed=0):
-    """Question-level train/test split. The same seed gives the same question order for every
-    train_frac, so 80/20, 70/30 and 60/40 differ only in where the cut falls."""
+    """Question-level (train, val, test) split; see mic.split_by_question. The same seed gives
+    the same question order for every train_frac, so 80/20, 70/30 and 60/40 differ only in
+    where the cut falls. Validation is 5% of the training questions."""
     return mic.split_by_question(load(mic_path, answers_path), train_frac, seed)
 
 

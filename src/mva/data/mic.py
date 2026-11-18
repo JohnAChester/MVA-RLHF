@@ -59,14 +59,24 @@ def sample_questions(df, n, seed=0):
     return qs if n is None else qs[:n]
 
 
-def split_by_question(df, train_frac, seed=0):
-    """Split rows into train/test by question, at train_frac of the questions.
+# Share of each split's training questions held out for validation (checkpoint and
+# hyperparameter choices), so the test set is never used for decisions. The test set is the
+# split's full 20/30/40%.
+VAL_FRAC = 0.05
 
-    One shuffled question order (fixed by seed) is cut at different points, so the 80/20,
-    70/30 and 60/40 splits differ only in where the cut falls.
+
+def split_by_question(df, train_frac, seed=0, val_frac=VAL_FRAC):
+    """Split rows into (train, val, test) by question.
+
+    One shuffled question order (fixed by seed) is cut at train_frac, so the 80/20, 70/30 and
+    60/40 test sets differ only in where the cut falls, and are the same as before validation
+    was added. The last val_frac of the training questions (in that order) become validation,
+    e.g. 80/20 -> 76 / 4 / 20 of the questions.
     """
     qs = df["Q"].drop_duplicates().sample(frac=1, random_state=seed).tolist()
     cut = int(round(train_frac * len(qs)))
-    train_q = set(qs[:cut])
-    in_train = df["Q"].isin(train_q)
-    return df[in_train].reset_index(drop=True), df[~in_train].reset_index(drop=True)
+    n_val = int(round(val_frac * cut))
+    train_q, val_q = set(qs[:cut - n_val]), set(qs[cut - n_val:cut])
+    in_train, in_val = df["Q"].isin(train_q), df["Q"].isin(val_q)
+    in_test = ~(in_train | in_val)
+    return tuple(df[m].reset_index(drop=True) for m in (in_train, in_val, in_test))
