@@ -27,6 +27,7 @@ scripts/score_baselines.py     the five agents and the base model (direct answer
 notebooks/agents.ipynb         Colab: preview and generate agent answers
 notebooks/aggregator.ipynb     Colab: train and evaluate the aggregator at each split
 notebooks/reward_classifiers.ipynb  Colab: setup, train all five, validate, show results
+docs/design-notes.md           decisions from the professor (labels, splits, agents) and Colab logging rules
 ```
 
 Reward classifiers are five separate models saved under `reward_models/{scheme}/{value}`.
