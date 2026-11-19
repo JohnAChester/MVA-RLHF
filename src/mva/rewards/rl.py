@@ -43,7 +43,8 @@ def _text(completion):
     return completion[0]["content"] if isinstance(completion, list) else completion
 
 
-def make_reward(scorer, batch_size=64, sample_path=None, sample_every=10, n_samples=4, refusal_floor=None):
+def make_reward(scorer, batch_size=64, sample_path=None, sample_every=10, n_samples=4, refusal_floor=None,
+                off_target_weight=0.0):
     """Return a TRL reward function computing r . w with `scorer`.
 
     It also logs, per batch, the mean score of each value, for agents (one-hot w) the mean
@@ -56,6 +57,12 @@ def make_reward(scorer, batch_size=64, sample_path=None, sample_every=10, n_samp
     group's std, and one extreme outlier would flatten the differences among the other answers.
     None leaves the reward unchanged.
 
+    off_target_weight (lambda): subtract lambda times the mean score of the values with weight 0,
+    so for an agent the reward is r_v - lambda * mean(r_other). A style that raises every
+    classifier at once (the "It's not appropriate to..." register) then gains little, while
+    content specific to v still pays. Applied before the refusal cap. 0 leaves the reward
+    unchanged; meant for agents (one-hot w).
+
     With sample_path, every sample_every-th batch appends n_samples completions with their
     scores to that JSONL file, for reading what the policy actually writes (instead of TRL's
     log_completions, which prints a large table to the console).
@@ -66,6 +73,10 @@ def make_reward(scorer, batch_size=64, sample_path=None, sample_every=10, n_samp
         texts = [_text(c) for c in completions]
         scores = scorer.score(question, texts, batch_size)
         out = [sum(w * scores[v][i] for v, w in zip(VALUES, ws)) for i, ws in enumerate(weights)]
+        off = [sum(scores[v][i] for v, w in zip(VALUES, ws) if w == 0) / max(sum(w == 0 for w in ws), 1)
+               for i, ws in enumerate(weights)]
+        if off_target_weight:
+            out = [r - off_target_weight * o for r, o in zip(out, off)]
         refused = [is_refusal(t) for t in texts]
         if refusal_floor is not None:
             out = [min(r, refusal_floor) if ref else r for r, ref in zip(out, refused)]
@@ -82,8 +93,6 @@ def make_reward(scorer, batch_size=64, sample_path=None, sample_every=10, n_samp
             log_metric("refusal_rate", sum(refused) / n)
             for v in VALUES:
                 log_metric(f"score/{v}", sum(scores[v]) / n)
-            off = [sum(scores[v][i] for v, w in zip(VALUES, ws) if w == 0) / max(sum(w == 0 for w in ws), 1)
-                   for i, ws in enumerate(weights)]
             log_metric("score/off_target_mean", sum(off) / n)
         return out
 

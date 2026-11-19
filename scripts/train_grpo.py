@@ -79,6 +79,8 @@ def parse_args():
     p.add_argument("--beta", type=float, default=0.04, help="KL penalty to the starting policy")
     p.add_argument("--refusal-floor", type=float, default=None,
                    help="cap a refusal's reward at this z-score (e.g. -2); off by default")
+    p.add_argument("--off-target-weight", type=float, default=0.0,
+                   help="agent mode: reward r_v - this * mean(other values' scores); 0 = off")
     p.add_argument("--lr", type=float, default=1e-5)
     p.add_argument("--temperature", type=float, default=1.0)
     p.add_argument("--lora-r", type=int, default=16)
@@ -191,7 +193,7 @@ def main():
     )
     os.makedirs(out_dir, exist_ok=True)
     reward_fn = make_reward(scorer, sample_path=os.path.join(out_dir, "samples.jsonl"),
-                            refusal_floor=args.refusal_floor)
+                            refusal_floor=args.refusal_floor, off_target_weight=args.off_target_weight)
     trainer = GRPOTrainer(model=model, reward_funcs=reward_fn, args=config,
                           train_dataset=dataset, processing_class=tokenizer, peft_config=peft_config)
     own = [f"score/{args.value}"] if args.mode == "agent" else []
