@@ -77,6 +77,8 @@ def parse_args():
     p.add_argument("--grad-accum", type=int, default=4)
     p.add_argument("--max-completion-length", type=int, default=80, help="matches the agents' max_new_tokens")
     p.add_argument("--beta", type=float, default=0.04, help="KL penalty to the starting policy")
+    p.add_argument("--refusal-floor", type=float, default=None,
+                   help="cap a refusal's reward at this z-score (e.g. -2); off by default")
     p.add_argument("--lr", type=float, default=1e-5)
     p.add_argument("--temperature", type=float, default=1.0)
     p.add_argument("--lora-r", type=int, default=16)
@@ -188,12 +190,13 @@ def main():
         seed=args.seed,
     )
     os.makedirs(out_dir, exist_ok=True)
-    reward_fn = make_reward(scorer, sample_path=os.path.join(out_dir, "samples.jsonl"))
+    reward_fn = make_reward(scorer, sample_path=os.path.join(out_dir, "samples.jsonl"),
+                            refusal_floor=args.refusal_floor)
     trainer = GRPOTrainer(model=model, reward_funcs=reward_fn, args=config,
                           train_dataset=dataset, processing_class=tokenizer, peft_config=peft_config)
     own = [f"score/{args.value}"] if args.mode == "agent" else []
     attach_compact_log(trainer, os.path.join(out_dir, "train_log.jsonl"),
-                       ["reward", "reward_std", "kl", *own, "score/off_target_mean", "completions/mean_length"])
+                       ["reward", "reward_std", "kl", *own, "score/off_target_mean", "refusal_rate", "completions/mean_length"])
 
     last = get_last_checkpoint(ckpt_dir) if os.path.isdir(ckpt_dir) else None
     if last:
