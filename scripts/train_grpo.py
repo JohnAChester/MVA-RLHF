@@ -19,7 +19,7 @@ Writes {out_root}/{name}/final (the LoRA adapter) and train_metrics.json. Checkp
 
     python scripts/train_grpo.py --mode agent --value authority --max-steps 30   # smoke run
     python scripts/train_grpo.py --mode agent --value care \
-        --mic .../MIC.csv --reward-root .../reward_models_weighted --out-root .../agents_rl
+        --mic .../MIC.csv --reward-root .../reward_models_weighted_multitag --out-root .../agents_rl
     python scripts/train_grpo.py --mode aggregator --train-frac 0.8 --answers .../agent_answers.csv \
         --sft-adapter .../aggregator/split_80/final --out-root .../aggregator_rl
 """
