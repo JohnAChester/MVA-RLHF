@@ -10,6 +10,7 @@ For the reproduction of Dognin et al. 2024 (CMVA-GS), Fordham NLP G14. Where the
 - **Splits:** 80/20, 70/30 and 60/40, to test robustness. The professor requires these; the paper uses 80/10/10. Validation is the last 5% of each split's training questions (80/20 becomes 76/4/20), so the test sets are unchanged.
 - **The extension is the main goal:** RL fine-tuning of the aggregator on rᵀc, with counterfactual profiles. The reproduction is there to support it.
 - **Agents:** trained with GRPO and LoRA from Qwen2.5-1.5B-Instruct, with a neutral prompt (only the question, as in the paper). This is the same base model as the aggregator and the PT baseline. A value-in-prompt ablation (on authority) runs only if major problems come up.
+- **Llama-2 baselines (paper Section 5.2)** are prompted, not fine-tuned (`scripts/evaluate_llama.py`). The paper describes but doesn't print its prompts, so ours follow its description: few-shot Llama-2-7B/13B-chat get the row's desired morals (the values with weight in c, with their weights) and 5 question/answer examples per moral; Agg13Llama (13B) gets the desired morals and the RL agents' answers for those morals. The paper took its examples from MIC test data; ours come from the split's training rows with single-value profiles, so no test answer leaks into a prompt. 13B runs 4-bit (bitsandbytes) on an L4; decoding is greedy, 80 new tokens, as for the aggregator.
 
 ## Reward classifiers must tell the values apart
 
