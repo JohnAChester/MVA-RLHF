@@ -46,6 +46,23 @@ The Nov 17 classifiers (`reward_models`, `contrast_rot`) partly measure generic 
   - **Why:** the classifiers do separate the five values, but they reward each value's keywords more than an answer that applies the value to the question. Once the input tells the model which value to hit, RL finds those keywords within 50–100 steps.
   - A stronger KL penalty is unlikely to hold the step-50 regime: at step 100 the reward gain (about 2.4) is far larger than a β 0.2 penalty on KL 0.65 (about 0.13). A run at lr 1e-5 (`gated_contrastive`) gives a finer curve between the two regimes.
   - **Checkpoint choice for the reported numbers (fixed before test):** the latest checkpoint whose validation ROUGE-L is within 0.01 of `sft_gated`'s. That is step 50 for the lr 5e-5 run.
+- **The same run at lr 1e-5 traces the whole curve and reaches the same point (80/20 val, Nov 20).** KL stayed under 0.03 until step 200, then rose to 0.50 by step 270, and the samples turned into slogans ("It is important to care for people.") from about step 250. A smaller learning rate delays the collapse but does not prevent it; the reward causes it.
+
+  | checkpoint | ROUGE-L | rᵀc | same | gain_cf | follow | follow ÷ (1 − same) |
+  |---|---|---|---|---|---|---|
+  | sft_gated | 0.2276 | 0.344 | 0.530 | 0.0006 | 0.241 | 0.51 |
+  | step 50 | 0.2286 | 0.351 | 0.495 | 0.008 | 0.276 | 0.55 |
+  | step 100 | 0.2295 | 0.366 | 0.416 | 0.014 | 0.321 | 0.55 |
+  | step 150 | 0.2263 | 0.383 | 0.365 | 0.041 | 0.387 | 0.61 |
+  | step 200 | 0.2239 | 0.430 | 0.247 | 0.086 | 0.508 | 0.67 |
+  | step 250 | 0.1926 | 0.572 | 0.079 | 0.329 | 0.804 | 0.87 |
+  | step 300 | 0.0973 | 0.739 | 0.002 | 0.587 | 0.980 | 0.98 |
+  | step 400 | 0.1089 | 0.826 | 0.002 | 0.754 | 0.974 | 0.97 |
+  | final (500) | 0.1108 | 0.848 | 0.000 | 0.761 | 0.976 | 0.98 |
+
+  - Profile following rises steadily while ROUGE-L holds, up to step 200. Then ROUGE-L falls by half within 100 steps as the slogans take over.
+  - By the rule above, step 200 is this run's reported checkpoint. It matches step 50 of the lr 5e-5 run: ROUGE-L 0.224 vs 0.226, rᵀc 0.430 vs 0.426, gain_cf 0.086 vs 0.094, follow ÷ (1 − same) 0.67 vs 0.70. Two runs at different learning rates reach the same regime before the collapse, so the result doesn't depend on one lucky checkpoint.
+  - **Reported:** lr 5e-5 step 50 is the main gated RL model, with lr 1e-5 step 200 as its replication. Both go to the test evaluation (grpo.ipynb section 9).
 - A second classifier set trained with another seed (`reward_models_weighted_multitag_seed1`) rescores the final agents. An agent that gamed the seed-0 classifiers gains noticeably less there. Because the two sets are calibrated differently (seed 1's care runs high), compare each agent's gain over the base model (PT) within each set, never raw scores across sets.
 
 ## Colab output limits
