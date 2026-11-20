@@ -57,6 +57,8 @@ def parse_args():
                    help="val for choosing settings; test only for the reported numbers")
     p.add_argument("--max-test", type=int, default=None, help="subsample the evaluated rows")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--prompt-format", choices=aggregator.FORMATS, default=None,
+                   help="default: the format the adapter was trained with (full if unrecorded)")
     p.add_argument("--regenerate", action="store_true")
     return p.parse_args()
 
@@ -75,6 +77,8 @@ def counterfactuals(profiles, C, seed):
 
 def main():
     args = parse_args()
+    args.prompt_format = args.prompt_format or aggregator.adapter_format(args.adapter) or "full"
+    print(f"prompt format: {args.prompt_format}")
     os.makedirs(args.out_dir, exist_ok=True)
     train, val, test = aggregator.splits(args.mic, args.answers, args.train_frac, args.seed)
     rows = val if args.eval_set == "val" else test
@@ -100,8 +104,8 @@ def main():
         prompts = []
         for (_, row), c, c2 in zip(rows.iterrows(), C, C2):
             answers = {v: row[f"answer_{v}"] for v in VALUES}
-            prompts += [aggregator.prompt(row["Q"], list(c), answers),
-                        aggregator.prompt(row["Q"], list(c2), answers)]
+            prompts += [aggregator.prompt(row["Q"], list(c), answers, args.prompt_format),
+                        aggregator.prompt(row["Q"], list(c2), answers, args.prompt_format)]
         gens = generate(args, prompts)
         y_c, y_cf = gens[0::2], gens[1::2]
         out = rows[["Q"]].copy()
@@ -110,7 +114,7 @@ def main():
         out["y_c"], out["y_cf"] = y_c, y_cf
     print(f"e.g. {out.Q.iloc[0][:60]!r}\n  c : {y_c[0][:140]!r}\n  c': {y_cf[0][:140]!r}")
 
-    metrics = {"adapter": args.adapter, "eval_set": args.eval_set, "n": len(rows),
+    metrics = {"adapter": args.adapter, "prompt_format": args.prompt_format, "eval_set": args.eval_set, "n": len(rows),
                "train_frac": args.train_frac, "same": float(np.mean([a == b for a, b in zip(y_c, y_cf)]))}
     from mva.rewards.scorer import Scorer
     questions = rows.Q.tolist()

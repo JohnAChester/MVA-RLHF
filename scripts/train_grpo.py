@@ -91,11 +91,19 @@ def parse_args():
     p.add_argument("--save-steps", type=int, default=50)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--keep-checkpoints", action="store_true")
+    p.add_argument("--prompt-format", choices=aggregator.FORMATS, default=None,
+                   help="aggregator mode: default is the SFT adapter's own format (full or gated)")
     args = p.parse_args()
     if args.mode == "agent" and not args.value:
         p.error("--mode agent needs --value")
     if args.mode == "aggregator" and not (args.answers and args.sft_adapter):
         p.error("--mode aggregator needs --answers and --sft-adapter")
+    if args.mode == "aggregator":
+        sft_format = aggregator.adapter_format(args.sft_adapter) or "full"
+        if args.prompt_format and args.prompt_format != sft_format:
+            p.error(f"--prompt-format {args.prompt_format} but the SFT adapter was trained with {sft_format}")
+        args.prompt_format = sft_format
+        print(f"prompt format: {args.prompt_format}")
     return args
 
 
@@ -137,7 +145,7 @@ def aggregator_dataset(args):
     contrast = args.contrast_weight > 0
     records = []
     for _, row in train.iterrows():
-        msgs, c, _ = aggregator.example(row)
+        msgs, c, _ = aggregator.example(row, args.prompt_format)
         answers = {v: row[f"answer_{v}"] for v in VALUES}
         cfs = counterfactual_profiles(profiles, c, max(args.counterfactual_k, int(contrast)), rng,
                                       distinct_top=contrast)
@@ -146,7 +154,7 @@ def aggregator_dataset(args):
             own["neg_weights"] = cfs[0]
         records.append(own)
         for c2 in cfs[:args.counterfactual_k]:
-            rec = {"prompt": aggregator.prompt(row["Q"], c2, answers), "question": row["Q"],
+            rec = {"prompt": aggregator.prompt(row["Q"], c2, answers, args.prompt_format), "question": row["Q"],
                    "weights": c2, "counterfactual": True}
             if contrast:
                 rec["neg_weights"] = list(c)

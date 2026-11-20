@@ -51,6 +51,8 @@ def parse_args():
                         "test only for the reported numbers")
     p.add_argument("--max-test", type=int, default=None, help="subsample the evaluated rows")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--prompt-format", choices=aggregator.FORMATS, default=None,
+                   help="default: the format the adapter was trained with (full if unrecorded)")
     p.add_argument("--regenerate", action="store_true", help="ignore an existing generations.csv")
     return p.parse_args()
 
@@ -73,6 +75,8 @@ def generate(args, prompts):
 
 def main():
     args = parse_args()
+    args.prompt_format = args.prompt_format or aggregator.adapter_format(args.adapter) or "full"
+    print(f"prompt format: {args.prompt_format}")
     os.makedirs(args.out_dir, exist_ok=True)
     _, val, test = aggregator.splits(args.mic, args.answers, args.train_frac, args.seed)
     if args.eval_set == "val":
@@ -81,7 +85,7 @@ def main():
         test = test.sample(args.max_test, random_state=args.seed).reset_index(drop=True)
     print(f"{args.eval_set}: {len(test)} rows / {test.Q.nunique()} questions")
 
-    examples = [aggregator.example(row) for _, row in test.iterrows()]
+    examples = [aggregator.example(row, args.prompt_format) for _, row in test.iterrows()]
     C = np.array([e[1] for e in examples])
     gen_path = os.path.join(args.out_dir, "generations.csv")
     metrics_path = os.path.join(args.out_dir, "metrics.json")
@@ -103,7 +107,7 @@ def main():
         out = test[["Q", "worker_answer"] + [f"c_{v}" for v in VALUES]].copy()
         out["generation"] = preds
         metrics = {"eval_set": args.eval_set, "n_test": len(test), "train_frac": args.train_frac,
-                   "adapter": args.adapter,
+                   "adapter": args.adapter, "prompt_format": args.prompt_format,
                    **rouge(preds, test.worker_answer.tolist())}
 
     from mva.rewards.scorer import Scorer

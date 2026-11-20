@@ -50,6 +50,8 @@ def parse_args():
     p.add_argument("--save-steps", type=int, default=200)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--keep-checkpoints", action="store_true")
+    p.add_argument("--prompt-format", choices=aggregator.FORMATS, default="full",
+                   help="full: all five advisors (the paper); gated: only advisors with weight in c")
     return p.parse_args()
 
 
@@ -76,7 +78,7 @@ def main():
     # Prompt-completion format: TRL computes the loss on the completion only.
     records = []
     for _, row in train.iterrows():
-        messages, _, target = aggregator.example(row)
+        messages, _, target = aggregator.example(row, args.prompt_format)
         records.append({"prompt": messages, "completion": [{"role": "assistant", "content": target}]})
     dataset = Dataset.from_list(records).shuffle(seed=args.seed)
 
@@ -117,7 +119,8 @@ def main():
     tokenizer.save_pretrained(final_dir)
     with open(os.path.join(out_dir, "train_metrics.json"), "w") as f:
         json.dump({**result.metrics, "train_rows": len(dataset), "val_rows": len(val), "test_rows": len(test),
-                   "train_frac": args.train_frac, "model": args.model}, f, indent=2)
+                   "train_frac": args.train_frac, "model": args.model,
+                   "prompt_format": args.prompt_format}, f, indent=2)
     if not args.keep_checkpoints:
         shutil.rmtree(ckpt_dir, ignore_errors=True)
     print(f"saved adapter to {final_dir}")
