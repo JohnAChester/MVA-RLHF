@@ -25,6 +25,7 @@ scripts/train_aggregator.py    SFT the aggregator (LoRA) at one train/test split
 scripts/evaluate_aggregator.py ROUGE and r^T c on the split's test questions
 scripts/score_baselines.py     the five agents and the base model (direct answers) on the same test questions
 scripts/evaluate_llama.py      the paper's prompted Llama-2 baselines: few-shot 7B/13B and Agg13Llama
+scripts/evaluate_profile_following.py  the same rows under c and a counterfactual c': does the answer follow the profile?
 notebooks/agents.ipynb         Colab: preview and generate agent answers
 notebooks/aggregator.ipynb     Colab: train and evaluate the aggregator at each split
 notebooks/reward_classifiers.ipynb  Colab: setup, train all five, validate, show results
