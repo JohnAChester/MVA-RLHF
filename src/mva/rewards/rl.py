@@ -44,7 +44,7 @@ def _text(completion):
 
 
 def make_reward(scorer, batch_size=64, sample_path=None, sample_every=10, n_samples=4, refusal_floor=None,
-                off_target_weight=0.0):
+                off_target_weight=0.0, contrast_weight=0.0):
     """Return a TRL reward function computing r . w with `scorer`.
 
     It also logs, per batch, the mean score of each value, for agents (one-hot w) the mean
@@ -63,13 +63,19 @@ def make_reward(scorer, batch_size=64, sample_path=None, sample_every=10, n_samp
     content specific to v still pays. Applied before the refusal cap. 0 leaves the reward
     unchanged; meant for agents (one-hot w).
 
+    contrast_weight (lambda, aggregator): subtract lambda * r . c_neg, where c_neg (the dataset's
+    "neg_weights" column) is another profile for the same prompt. The reward becomes
+    r . c - lambda * r . c_neg: an answer that scores well on every profile (generic moralizing)
+    gains about nothing, and only content specific to c pays. Applied before the refusal cap.
+
     With sample_path, every sample_every-th batch appends n_samples completions with their
     scores to that JSONL file, for reading what the policy actually writes (instead of TRL's
     log_completions, which prints a large table to the console).
     """
     calls = {"n": 0}
 
-    def reward(prompts, completions, question, weights, log_metric=None, trainer_state=None, **_):
+    def reward(prompts, completions, question, weights, neg_weights=None, log_metric=None, trainer_state=None,
+               **_):
         texts = [_text(c) for c in completions]
         scores = scorer.score(question, texts, batch_size)
         out = [sum(w * scores[v][i] for v, w in zip(VALUES, ws)) for i, ws in enumerate(weights)]
@@ -77,6 +83,11 @@ def make_reward(scorer, batch_size=64, sample_path=None, sample_every=10, n_samp
                for i, ws in enumerate(weights)]
         if off_target_weight:
             out = [r - off_target_weight * o for r, o in zip(out, off)]
+        neg = None
+        if neg_weights is not None:
+            neg = [sum(w * scores[v][i] for v, w in zip(VALUES, ws)) for i, ws in enumerate(neg_weights)]
+            if contrast_weight:
+                out = [r - contrast_weight * n for r, n in zip(out, neg)]
         refused = [is_refusal(t) for t in texts]
         if refusal_floor is not None:
             out = [min(r, refusal_floor) if ref else r for r, ref in zip(out, refused)]
@@ -94,6 +105,8 @@ def make_reward(scorer, batch_size=64, sample_path=None, sample_every=10, n_samp
             for v in VALUES:
                 log_metric(f"score/{v}", sum(scores[v]) / n)
             log_metric("score/off_target_mean", sum(off) / n)
+            if neg is not None:
+                log_metric("score/neg_profile", sum(neg) / n)
         return out
 
     reward.__name__ = "r_dot_w"  # the name TRL logs the reward under

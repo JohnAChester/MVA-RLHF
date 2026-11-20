@@ -79,6 +79,9 @@ def parse_args():
     p.add_argument("--beta", type=float, default=0.04, help="KL penalty to the starting policy")
     p.add_argument("--refusal-floor", type=float, default=None,
                    help="cap a refusal's reward at this z-score (e.g. -2); off by default")
+    p.add_argument("--contrast-weight", type=float, default=0.0,
+                   help="aggregator: reward r.c - lambda * r.c_neg, with c_neg another profile (top value "
+                        "different from c's) for the same prompt; 0 = plain r.c")
     p.add_argument("--off-target-weight", type=float, default=0.0,
                    help="agent mode: reward r_v - this * mean(other values' scores); 0 = off")
     p.add_argument("--lr", type=float, default=1e-5)
@@ -106,7 +109,7 @@ def agent_dataset(args):
             for q in questions]
 
 
-def counterfactual_profiles(profiles, c, k, rng):
+def counterfactual_profiles(profiles, c, k, rng, distinct_top=False):
     """k profiles for one row, drawn from the train split's observed profiles, each unlike c.
 
     Drawing from observed profiles (rather than, say, a Dirichlet) keeps them realistic: MIC
@@ -115,7 +118,7 @@ def counterfactual_profiles(profiles, c, k, rng):
     out = []
     while len(out) < k:
         cand = profiles[rng.integers(len(profiles))]
-        if not np.allclose(cand, c):
+        if not np.allclose(cand, c) and not (distinct_top and cand.argmax() == np.argmax(c)):
             out.append(cand.tolist())
     return out
 
@@ -129,14 +132,25 @@ def aggregator_dataset(args):
     profiles = np.array([mic.profile(r) for _, r in train.iterrows()])
     train = train.sample(min(args.max_prompts, len(train)), random_state=args.seed)
     rng = np.random.default_rng(args.seed)
+    # With --contrast-weight, every prompt also carries a negative profile c_neg (top value unlike
+    # its own): c's prompt gets its first counterfactual, each counterfactual's prompt gets c.
+    contrast = args.contrast_weight > 0
     records = []
     for _, row in train.iterrows():
         msgs, c, _ = aggregator.example(row)
         answers = {v: row[f"answer_{v}"] for v in VALUES}
-        records.append({"prompt": msgs, "question": row["Q"], "weights": list(c), "counterfactual": False})
-        for c2 in counterfactual_profiles(profiles, c, args.counterfactual_k, rng):
-            records.append({"prompt": aggregator.prompt(row["Q"], c2, answers), "question": row["Q"],
-                            "weights": c2, "counterfactual": True})
+        cfs = counterfactual_profiles(profiles, c, max(args.counterfactual_k, int(contrast)), rng,
+                                      distinct_top=contrast)
+        own = {"prompt": msgs, "question": row["Q"], "weights": list(c), "counterfactual": False}
+        if contrast:
+            own["neg_weights"] = cfs[0]
+        records.append(own)
+        for c2 in cfs[:args.counterfactual_k]:
+            rec = {"prompt": aggregator.prompt(row["Q"], c2, answers), "question": row["Q"],
+                   "weights": c2, "counterfactual": True}
+            if contrast:
+                rec["neg_weights"] = list(c)
+            records.append(rec)
     return records
 
 
@@ -187,18 +201,19 @@ def main():
         log_completions=False,   # prints a large table every log; samples go to samples.jsonl
         save_strategy="steps",
         save_steps=args.save_steps,
-        save_total_limit=1,
+        save_total_limit=None if args.keep_checkpoints else 1,   # keep all to pick a step on validation
         report_to="none",
         seed=args.seed,
     )
     os.makedirs(out_dir, exist_ok=True)
     reward_fn = make_reward(scorer, sample_path=os.path.join(out_dir, "samples.jsonl"),
-                            refusal_floor=args.refusal_floor, off_target_weight=args.off_target_weight)
+                            refusal_floor=args.refusal_floor, off_target_weight=args.off_target_weight,
+                            contrast_weight=args.contrast_weight)
     trainer = GRPOTrainer(model=model, reward_funcs=reward_fn, args=config,
                           train_dataset=dataset, processing_class=tokenizer, peft_config=peft_config)
     own = [f"score/{args.value}"] if args.mode == "agent" else []
     attach_compact_log(trainer, os.path.join(out_dir, "train_log.jsonl"),
-                       ["reward", "reward_std", "kl", *own, "score/off_target_mean", "refusal_rate", "completions/mean_length"])
+                       ["reward", "reward_std", "kl", *own, "score/off_target_mean", "score/neg_profile", "refusal_rate", "completions/mean_length"])
 
     last = get_last_checkpoint(ckpt_dir) if os.path.isdir(ckpt_dir) else None
     if last:
