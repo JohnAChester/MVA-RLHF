@@ -16,10 +16,12 @@ Scoring matches evaluate_aggregator.py: ROUGE against worker_answer and rᵀc wi
 classifiers, on the same test rows. Writes {out_dir}/generations.csv and {out_dir}/metrics.json;
 a rerun with the same mode, model and rows reuses the generations and only rescores.
 
-On an L4, 13B needs --quantization bitsandbytes (4-bit); 7B fits in bf16.
+On an L4 (24 GB), 7B runs in bf16 and 13B needs --quantization fp8 (8-bit weights, about 13 GB;
+the L4 supports fp8). vLLM 0.32 no longer has bitsandbytes. Generation runs in a child process,
+so vLLM's memory is fully released before the reward classifiers load.
 
     python scripts/evaluate_llama.py --mode agg --model meta-llama/Llama-2-13b-chat-hf \
-        --quantization bitsandbytes --mic /content/drive/MyDrive/mva-rlhf/MIC.csv \
+        --quantization fp8 --mic /content/drive/MyDrive/mva-rlhf/MIC.csv \
         --answers /content/drive/MyDrive/mva-rlhf/agents_rl_answers/agent_answers.csv \
         --reward-root /content/drive/MyDrive/mva-rlhf/reward_models_weighted_multitag \
         --schemes contrast_rot --train-frac 0.8 \
@@ -28,6 +30,7 @@ On an L4, 13B needs --quantization bitsandbytes (4-bit); 7B fits in bf16.
 
 import argparse
 import json
+import multiprocessing as mp
 import os
 import sys
 
@@ -67,9 +70,9 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--mode", choices=["fewshot", "agg"], required=True)
     p.add_argument("--model", required=True, help="meta-llama/Llama-2-7b-chat-hf or -13b-chat-hf")
-    p.add_argument("--quantization", default=None, help="e.g. bitsandbytes (4-bit) for 13B on an L4")
-    p.add_argument("--gpu-memory-utilization", type=float, default=0.7,
-                   help="vLLM's share of GPU memory; the rest is for the reward classifiers")
+    p.add_argument("--quantization", default=None, help="fp8 for 13B on an L4")
+    p.add_argument("--gpu-memory-utilization", type=float, default=0.85,
+                   help="vLLM's share of GPU memory (vLLM exits before the classifiers load)")
     p.add_argument("--max-model-len", type=int, default=3072)
     p.add_argument("--mic", required=True)
     p.add_argument("--answers", required=True,
@@ -128,10 +131,11 @@ def agg_prompt(row):
     return llama_chat(AGG_SYSTEM.format(morals=morals_text(c)), user)
 
 
-def generate(args, prompts):
+def _generate_child(args, prompts, path):
+    """Runs in a spawned process, so all of vLLM's GPU memory is freed when it exits."""
     from vllm import LLM, SamplingParams
-    # 3072, not Llama-2's 4096: at 70% of an L4, 7B in bf16 leaves KV cache for about 3300 tokens.
-    # The longest prompt (five values x five examples) is about 2000 tokens; checked below.
+    # 3072, not Llama-2's 4096: on an L4 that leaves room for the KV cache. The longest prompt
+    # (five values x five examples) is about 2000 tokens; checked below.
     llm = LLM(model=args.model, dtype="auto", seed=args.seed, max_model_len=args.max_model_len,
               quantization=args.quantization, gpu_memory_utilization=args.gpu_memory_utilization,
               enable_prefix_caching=True)
@@ -140,9 +144,24 @@ def generate(args, prompts):
     print(f"longest prompt: {longest} tokens (limit {args.max_model_len - args.max_new_tokens})")
     if longest > args.max_model_len - args.max_new_tokens:
         raise SystemExit("a prompt is too long for --max-model-len; raise it (and --gpu-memory-utilization)")
-    params = SamplingParams(temperature=0.0, max_tokens=args.max_new_tokens, seed=args.seed)
+    # Few-shot answers sometimes run on into a new "Q: ..." example; stop there.
+    params = SamplingParams(temperature=0.0, max_tokens=args.max_new_tokens, seed=args.seed, stop=["\nQ:"])
     outs = llm.generate(prompts, params, use_tqdm=True)
-    return [o.outputs[0].text.strip() for o in outs]
+    with open(path, "w") as f:
+        json.dump([o.outputs[0].text.strip() for o in outs], f)
+
+
+def generate(args, prompts):
+    path = os.path.join(args.out_dir, "_generations.json")
+    proc = mp.get_context("spawn").Process(target=_generate_child, args=(args, prompts, path))
+    proc.start()
+    proc.join()
+    if proc.exitcode != 0:
+        raise SystemExit(f"generation failed (exit {proc.exitcode}); see the error above")
+    with open(path) as f:
+        preds = json.load(f)
+    os.remove(path)
+    return preds
 
 
 def main():
@@ -183,6 +202,9 @@ def main():
         metrics = {"mode": args.mode, "model": args.model, "quantization": args.quantization,
                    "eval_set": args.eval_set, "n_test": len(test), "train_frac": args.train_frac,
                    "answers": args.answers, **rouge(preds, test.worker_answer.tolist())}
+        out.to_csv(gen_path, index=False)   # saved before scoring, so a scoring failure keeps them
+        with open(metrics_path, "w") as f:
+            json.dump(metrics, f, indent=2)
     print(f"e.g. {test.Q.iloc[0][:60]!r} -> {preds[0][:160]!r}")
 
     from mva.rewards.scorer import Scorer
