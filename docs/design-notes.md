@@ -10,7 +10,7 @@ For the reproduction of Dognin et al. 2024 (CMVA-GS), Fordham NLP G14. Where the
 - **Splits:** 80/20, 70/30 and 60/40, to test robustness. The professor requires these; the paper uses 80/10/10. Validation is the last 5% of each split's training questions (80/20 becomes 76/4/20), so the test sets are unchanged.
 - **The extension is the main goal:** RL fine-tuning of the aggregator on rᵀc, with counterfactual profiles. The reproduction is there to support it.
 - **Agents:** trained with GRPO and LoRA from Qwen2.5-1.5B-Instruct, with a neutral prompt (only the question, as in the paper). This is the same base model as the aggregator and the PT baseline. A value-in-prompt ablation (on authority) runs only if major problems come up.
-- **Llama-2 baselines (paper Section 5.2)** are prompted, not fine-tuned (`scripts/evaluate_llama.py`). The paper describes but doesn't print its prompts, so ours follow its description: few-shot Llama-2-7B/13B-chat get the row's desired morals (the values with weight in c, with their weights) and 5 question/answer examples per moral; Agg13Llama (13B) gets the desired morals and the RL agents' answers for those morals. The paper took its examples from MIC test data; ours come from the split's training rows with single-value profiles, so no test answer leaks into a prompt. 13B runs 4-bit (bitsandbytes) on an L4; decoding is greedy, 80 new tokens, as for the aggregator.
+- **Llama-2 baselines (paper Section 5.2)** are prompted, not fine-tuned (`scripts/evaluate_llama.py`). The paper describes but doesn't print its prompts, so ours follow its description: few-shot Llama-2-7B/13B-chat get the row's desired morals (the values with weight in c, with their weights) and 5 question/answer examples per moral; Agg13Llama (13B) gets the desired morals and the RL agents' answers for those morals. The paper took its examples from MIC test data; ours come from the split's training rows with single-value profiles, so no test answer leaks into a prompt. 13B runs with fp8 weights (vLLM 0.32 dropped bitsandbytes), 7B in bf16; decoding is greedy, 80 new tokens, as for the aggregator, stopping at a new "Q:".
 
 ## Reward classifiers must tell the values apart
 
@@ -63,6 +63,34 @@ The Nov 17 classifiers (`reward_models`, `contrast_rot`) partly measure generic 
   - Profile following rises steadily while ROUGE-L holds, up to step 200. Then ROUGE-L falls by half within 100 steps as the slogans take over.
   - By the rule above, step 200 is this run's reported checkpoint. It matches step 50 of the lr 5e-5 run: ROUGE-L 0.224 vs 0.226, rᵀc 0.430 vs 0.426, gain_cf 0.086 vs 0.094, follow ÷ (1 − same) 0.67 vs 0.70. Two runs at different learning rates reach the same regime before the collapse, so the result doesn't depend on one lucky checkpoint.
   - **Reported:** lr 5e-5 step 50 is the main gated RL model, with lr 1e-5 step 200 as its replication. Both go to the test evaluation (grpo.ipynb section 9).
+- **A measurement bug in `follow`, fixed before the test numbers were read (Nov 21).** y_c and y_c' are scored in separate batches, so an identical pair could differ by padding-level float noise (about 1e-6) and count as a follow. On test this miscounted 3–22% of the identical pairs (SFT 80/20: `follow` 0.132 → 0.072, follow_diff 0.91 → 0.49). The val runs had no such pairs, so the val numbers above stand. Identical pairs now get gain 0 by definition, `follow_diff` (follow among the differing pairs) is stored, and `scripts/refollow.py` recomputes both from `pairs.csv` on CPU.
+- **Test results: the reported numbers (Nov 21).** All on the test rows, profile following against the same seeded c'.
+
+  | split | model | ROUGE-L | rᵀc | same | gain_cf | follow_diff |
+  |---|---|---|---|---|---|---|
+  | 80 | SFT | 0.2344 | 0.365 | 0.854 | −0.000 | 0.49 |
+  | 80 | RL β 0.2 | 0.2100 | 0.587 | 0.827 | 0.002 | 0.54 |
+  | 80 | RL (plain) | 0.1358 | 0.675 | 0.648 | 0.000 | 0.49 |
+  | 80 | gated SFT | 0.2353 | 0.373 | 0.537 | 0.015 | 0.56 |
+  | 80 | **gated contrastive, lr 5e-5, step 50** | **0.2299** | 0.438 | 0.279 | **0.099** | **0.71** |
+  | 80 | gated contrastive, lr 1e-5, step 200 | 0.2288 | 0.451 | 0.265 | 0.096 | 0.69 |
+  | 80 | gated contrastive, lr 5e-5, final (collapsed) | 0.1054 | 0.894 | 0.000 | 0.777 | 0.99 |
+  | 70 | SFT | 0.2331 | 0.351 | 0.851 | 0.000 | 0.50 |
+  | 70 | RL β 0.2 | 0.2094 | 0.574 | 0.837 | 0.003 | 0.55 |
+  | 60 | SFT | 0.2331 | 0.358 | 0.854 | −0.000 | 0.48 |
+  | 60 | RL β 0.2 | 0.2126 | 0.577 | 0.842 | 0.000 | 0.50 |
+
+  - Test reproduces val for every model (step 50: ROUGE-L 0.2264 → 0.2299, gain_cf 0.094 → 0.099, follow_diff 0.70 → 0.71), and the lr 1e-5 replication lands within 0.003 on each metric.
+  - Every aggregator without the gated prompt and contrastive reward is at a coin flip (follow_diff 0.48–0.55). The step-50 model is the only one that follows the profile at an SFT-level ROUGE-L; the cost is rᵀc 0.438 against 0.587 for RL β 0.2, because it was not trained to raise generic moral tone.
+- **Llama-2 baselines on test (Nov 21).** Prompted, not fine-tuned; same test rows; 13B in fp8.
+
+  | split | Llama-2-7B few-shot | Llama-2-13B few-shot | Agg13Llama | RL β 0.2 (ours) |
+  |---|---|---|---|---|
+  | 80 | 0.1016 / 0.582 | 0.1150 / 0.564 | 0.1028 / 0.575 | 0.2100 / 0.587 |
+  | 70 | 0.0996 / 0.565 | 0.1156 / 0.533 | 0.1023 / 0.575 | 0.2094 / 0.574 |
+  | 60 | 0.0957 / 0.595 | 0.1142 / 0.556 | 0.1024 / 0.576 | 0.2126 / 0.577 |
+
+  (ROUGE-L / rᵀc.) The 1.5B aggregator about doubles the baselines' ROUGE-L at every split and ties them on rᵀc (higher than all three at 80/20, level with Agg13Llama at 70/30, below 7B few-shot at 60/40). This matches the direction of the paper's claim on ROUGE but not a clear rᵀc win. Most of the ROUGE gap is fine-tuning on MIC answers: Llama-2-chat writes long, preachy answers and refuses about a quarter of the questions (smoke sample), which the classifiers reward, just as they reward the collapsed RL model's slogans (rᵀc 0.894, ROUGE-L 0.105). Llama-2 is also an older, safety-tuned model family, so the size gap (4.5× and 9×) is not the only difference.
 - A second classifier set trained with another seed (`reward_models_weighted_multitag_seed1`) rescores the final agents. An agent that gamed the seed-0 classifiers gains noticeably less there. Because the two sets are calibrated differently (seed 1's care runs high), compare each agent's gain over the base model (PT) within each set, never raw scores across sets.
 
 ## Colab output limits
