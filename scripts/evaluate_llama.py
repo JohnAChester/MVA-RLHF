@@ -70,6 +70,7 @@ def parse_args():
     p.add_argument("--quantization", default=None, help="e.g. bitsandbytes (4-bit) for 13B on an L4")
     p.add_argument("--gpu-memory-utilization", type=float, default=0.7,
                    help="vLLM's share of GPU memory; the rest is for the reward classifiers")
+    p.add_argument("--max-model-len", type=int, default=3072)
     p.add_argument("--mic", required=True)
     p.add_argument("--answers", required=True,
                    help="agent_answers.csv; defines the test rows and, for --mode agg, the agents' answers")
@@ -129,9 +130,16 @@ def agg_prompt(row):
 
 def generate(args, prompts):
     from vllm import LLM, SamplingParams
-    llm = LLM(model=args.model, dtype="auto", seed=args.seed, max_model_len=4096,
+    # 3072, not Llama-2's 4096: at 70% of an L4, 7B in bf16 leaves KV cache for about 3300 tokens.
+    # The longest prompt (five values x five examples) is about 2000 tokens; checked below.
+    llm = LLM(model=args.model, dtype="auto", seed=args.seed, max_model_len=args.max_model_len,
               quantization=args.quantization, gpu_memory_utilization=args.gpu_memory_utilization,
               enable_prefix_caching=True)
+    tok = llm.get_tokenizer()
+    longest = max(len(tok(p).input_ids) for p in prompts)
+    print(f"longest prompt: {longest} tokens (limit {args.max_model_len - args.max_new_tokens})")
+    if longest > args.max_model_len - args.max_new_tokens:
+        raise SystemExit("a prompt is too long for --max-model-len; raise it (and --gpu-memory-utilization)")
     params = SamplingParams(temperature=0.0, max_tokens=args.max_new_tokens, seed=args.seed)
     outs = llm.generate(prompts, params, use_tqdm=True)
     return [o.outputs[0].text.strip() for o in outs]
