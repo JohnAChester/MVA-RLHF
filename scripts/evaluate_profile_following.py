@@ -9,6 +9,7 @@ on c' than the answer written for c, and vice versa:
   gain_own  = r(y_c) . c  - r(y_c') . c     keeping c scores higher on c
   follow    = share of rows with gain_cf > 0
   same      = share of rows where y_c and y_c' are identical (a model that ignores c: gains 0)
+  follow_diff = follow among the rows where y_c and y_c' differ (0.5 is a coin flip)
   top_shift = r_{top(c')}(y_c') - r_{top(c')}(y_c), the move on c''s heaviest value alone
 
 An aggregator that ignores the profile scores about 0 on the gains and near 1 on `same`, whatever
@@ -114,8 +115,9 @@ def main():
         out["y_c"], out["y_cf"] = y_c, y_cf
     print(f"e.g. {out.Q.iloc[0][:60]!r}\n  c : {y_c[0][:140]!r}\n  c': {y_cf[0][:140]!r}")
 
+    same = np.array([a == b for a, b in zip(y_c, y_cf)])
     metrics = {"adapter": args.adapter, "prompt_format": args.prompt_format, "eval_set": args.eval_set, "n": len(rows),
-               "train_frac": args.train_frac, "same": float(np.mean([a == b for a, b in zip(y_c, y_cf)]))}
+               "train_frac": args.train_frac, "same": float(same.mean())}
     from mva.rewards.scorer import Scorer
     questions = rows.Q.tolist()
     top2 = C2.argmax(1)
@@ -126,14 +128,18 @@ def main():
         del scorer
         for i, v in enumerate(VALUES):
             out[f"r_c_{scheme}_{v}"], out[f"r_cf_{scheme}_{v}"] = r_c[:, i], r_cf[:, i]
-        gain_cf = (r_cf * C2).sum(1) - (r_c * C2).sum(1)
-        gain_own = (r_c * C).sum(1) - (r_cf * C).sum(1)
+        # y_c and y_cf are scored in different batches, so an identical pair can differ by
+        # padding-level float noise; its gains are exactly 0 by definition.
+        gain_cf = np.where(same, 0.0, (r_cf * C2).sum(1) - (r_c * C2).sum(1))
+        gain_own = np.where(same, 0.0, (r_c * C).sum(1) - (r_cf * C).sum(1))
         idx = np.arange(len(rows))
-        top_shift = r_cf[idx, top2] - r_c[idx, top2]
+        top_shift = np.where(same, 0.0, r_cf[idx, top2] - r_c[idx, top2])
         out[f"gain_cf_{scheme}"], out[f"gain_own_{scheme}"] = gain_cf, gain_own
         metrics.update({f"gain_cf_{scheme}": float(gain_cf.mean()),
                         f"gain_own_{scheme}": float(gain_own.mean()),
                         f"follow_{scheme}": float((gain_cf > 0).mean()),
+                        # share of the differing pairs that move toward c'; 0.5 is a coin flip
+                        f"follow_diff_{scheme}": float((gain_cf[~same] > 0).mean()) if (~same).any() else float("nan"),
                         f"top_shift_{scheme}": float(top_shift.mean()),
                         f"rTc_own_{scheme}": float((r_c * C).sum(1).mean()),
                         f"rTc_cf_{scheme}": float((r_cf * C2).sum(1).mean())})
