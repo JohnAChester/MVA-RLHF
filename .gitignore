@@ -28,3 +28,7 @@ reward_models/
 
 # Private experiment log (kept locally, not in the repo)
 docs/design-notes.md
+
+# Local only: course submission builds and the paper source
+submission/
+paper/
