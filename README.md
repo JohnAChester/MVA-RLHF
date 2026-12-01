@@ -8,7 +8,6 @@ fine-tuned with GRPO on the profile-weighted reward *rᵀc*, and a counterfactua
 whether its answers actually follow the user's moral profile.
 
 - **How to run everything:** [`docs/reproduce.md`](docs/reproduce.md)
-- **The write-up:** `paper/main.tex` (build with `make` in `paper/`)
 
 ## The system
 
@@ -98,7 +97,6 @@ notebooks/grpo.ipynb           Colab: RL agents, their answers, gated SFT, aggre
 notebooks/aggregator.ipynb     Colab: aggregator SFT and evaluation at each split, agent and Llama-2 baselines
 notebooks/agents.ipynb         Colab: prompted Qwen2.5-7B agents (superseded by the RL agents; not in the results)
 docs/reproduce.md              step-by-step guide to reproduce every result
-paper/                         the write-up (acmart LaTeX)
 ```
 
 ## Quick start (Colab)
