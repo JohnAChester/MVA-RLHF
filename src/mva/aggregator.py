@@ -9,7 +9,7 @@ Two prompt formats (`fmt`):
   gated  only the advisors whose value has weight in c, heaviest first, and only those weights.
          The profile then changes what the model reads, not only one line of numbers; with the
          full format the SFT aggregator wrote the same answer under c and a counterfactual c' for
-         85% of rows, so RL had no profile dependence to strengthen (docs/design-notes.md).
+         85% of rows, so RL had no profile dependence to strengthen.
 """
 
 import json
